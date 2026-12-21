@@ -1,0 +1,47 @@
+name: Test
+
+on:
+  push:
+    branches: [master]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  shellcheck:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - name: ShellCheck
+        run: shellcheck -x gg test/run test/helpers.bash test/*.test
+
+  test:
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        # "host" is the runner's Bash; the others use the bash:VERSION image.
+        bash: ["3.2", "5.3", "host"]
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          path: gg
+          persist-credentials: false
+      # The loader's tests run the gg-core commands too.
+      - uses: actions/checkout@v7
+        with:
+          repository: fidian/gg-core
+          path: gg-core
+          persist-credentials: false
+      - name: Test with the runner's Bash
+        if: matrix.bash == 'host'
+        run: gg/test/run
+      - name: Test with docker bash:${{ matrix.bash }}
+        if: matrix.bash != 'host'
+        run: |
+          docker run --rm -v "$PWD:/w" -w /w/gg "bash:${{ matrix.bash }}" \
+            sh -c 'apk add --no-cache git > /dev/null && bash test/run'
