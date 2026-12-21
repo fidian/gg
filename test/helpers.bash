@@ -1,7 +1,8 @@
 #!/usr/bin/env bash
 # Tests share variables through the helpers ($T, $output, $result) and
 # define functions that gg-core calls by name.
-# shellcheck disable=SC2034,SC2154,SC2329
+# Single-quoted scripts for "sh -c" and "bash -c" are intended (SC2016).
+# shellcheck disable=SC2016,SC2034,SC2154,SC2317,SC2329
 # Helpers for the tests. Loaded by test/run before each test file.
 #
 # Every test gets $T, a new temporary folder that is also HOME.

@@ -1,7 +1,8 @@
 #!/usr/bin/env bash
 # Tests share variables through the helpers ($T, $output, $result) and
 # define functions that gg-core calls by name.
-# shellcheck disable=SC2034,SC2154,SC2329
+# Single-quoted scripts for "sh -c" and "bash -c" are intended (SC2016).
+# shellcheck disable=SC2016,SC2034,SC2154,SC2317,SC2329
 # Tests for the gg loader: help, init and finding the group folder.
 
 # Loads destFromUrl from the loader without running the loader.

@@ -168,7 +168,7 @@ Examples:
 Security
 --------
 
-`gg` runs the code in [gg-core], so only use a `GG_CORE_REPO` you trust.  A [manifest] is treated as data: section names and values are never run as code, and `gg` refuses manifest paths that leave the group folder (absolute paths, `..`), paths inside `.git` or `.gg`, and remotes or branches that start with `-` (git would read them as options).  Git's `ext::` remote helper, which runs commands, is always turned off for clones from the [manifest].  See the [manifest] documentation for details.
+`gg` runs the code in [gg-core], so only use a `GG_CORE_REPO` you trust.  A [manifest] is treated as data: section names and values are never run as code, and `gg` refuses manifest paths that leave the group folder (absolute paths, `..`), paths inside `.git` or `.gg` or through symbolic links, and remotes or branches that start with `-` (git would read them as options).  Git's `ext::` remote helper, which runs commands, is always turned off for clones from the [manifest].  See the [manifest] documentation for details.
 
 
 Development
