@@ -21,10 +21,12 @@ shopt -s extdebug
 IFS=$'\n\t'
 
 programName=gg
+# Used by gg-core's min-version-check.
+# shellcheck disable=SC2034
 programVersion=2  # Change when internals are updated
 metaDir=.gg  # Updated to a full path later
 rootDir=$PWD  # Updated to auto detect parent later
-coreRepo=https://github.com/fidian/gg-core.git
+coreRepo=${GG_CORE_REPO:-https://github.com/fidian/gg-core.git}
 
 errorNoMetaDir() {
     cat >&2 <<EOF
@@ -59,6 +61,7 @@ findMetaDir() {
 loadCore() {
     for F in "$metaDir/gg-core/lib/"* "$metaDir/gg-core/commands/"*; do
         if [[ -f "$F" ]] && [[ "$(head -n 1 "$F")" == "#!"* ]]; then
+            # shellcheck disable=SC1090
             . "$F"
         fi
     done
@@ -91,10 +94,12 @@ cmdInit() {
     fi
 
     if [[ -z "${2-}" ]]; then
-        dest=${1-}
-        dest=${dest%%#*}
-        dest=${dest##*/}
-        dest=${dest%.git}
+        dest=$(destFromUrl "$1")
+
+        if [[ -z "$dest" ]]; then
+            echo "Unable to pick a folder name from the URL. Use: $programName init URL DIR" >&2
+            return 1
+        fi
     else
         dest=$2
     fi
@@ -114,26 +119,56 @@ cmdInit() {
             exit 1
         fi
     else
-        mkdir "$dest"
+        mkdir -- "$dest"
     fi
 
-    cd "$dest"
+    cd -- "$dest"
 
     status "Creating meta dir: $metaDir"
     mkdir -p "$metaDir"
 
-    status "Cloning gg-core: $1"
-    git clone "$coreRepo" "$metaDir/gg-core"
+    # "--" keeps a URL that starts with "-" from being read as an option.
+    status "Cloning gg-core: $coreRepo"
+    git clone -- "$coreRepo" "$metaDir/gg-core"
 
     status "Cloning manifest: $1"
-    git clone "$1" "$metaDir/manifest"
+    git clone -- "$1" "$metaDir/manifest"
 
     status "Initialization complete."
     echo "Your next action will probably be: $programName sync"
 }
 
+# Works out the folder name for "gg init URL" the way "git clone" does.
+#
+# $1 - URL, such as https://example.com/group.git or git@example.com:group.git
+#
+# Writes the folder name, which is empty when none could be found.
+destFromUrl() {
+    local dest
+
+    dest=${1%%#*}
+
+    # Remove trailing slashes and a trailing "/.git".
+    while [[ "$dest" == */ ]]; do
+        dest=${dest%/}
+    done
+
+    dest=${dest%/.git}
+    dest=${dest##*/}
+    dest=${dest##*:}
+    dest=${dest%.git}
+
+    if [[ "$dest" == "." || "$dest" == ".." ]]; then
+        dest=
+    fi
+
+    echo "$dest"
+}
+
 status() {
-    echo "*** ""$@"
+    local IFS=" "
+
+    echo "*** $*"
 }
 
 if [[ -z "${1-}" ]] || [[ "$1" == "help" ]]; then

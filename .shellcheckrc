@@ -1,0 +1,4 @@
+# Shell code here is Bash, and test/run sources test/helpers.bash.
+shell=bash
+external-sources=true
+source-path=SCRIPTDIR

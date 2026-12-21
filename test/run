@@ -1,0 +1,104 @@
+#!/usr/bin/env bash
+# Runs the tests. Works with Bash 3.2 and newer.
+#
+#     test/run [test/FILE.test ...]
+#
+# Each test file defines functions named test_*. Every test runs in its own
+# subshell with a new temporary folder that is also used as HOME, so nothing
+# touches your real home folder or your git config. Remotes are local bare
+# repositories; nothing uses the network.
+#
+# Environment:
+#
+#     GG_LOADER    Path to the gg loader script. Default: ../gg/gg next to
+#                  gg-core, or test/../gg when run in the gg repository.
+#     GG_CORE_DIR  Path to a gg-core checkout. Default: this repository when
+#                  it is gg-core, or ../gg-core next to the gg repository.
+#
+# Exits 0 when all tests pass.
+
+set -u
+
+TEST_DIR=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
+REPO_DIR=$(cd "$TEST_DIR/.." && pwd)
+
+if [[ -z "${GG_CORE_DIR-}" ]]; then
+    if [[ -d "$REPO_DIR/lib" && -d "$REPO_DIR/commands" ]]; then
+        GG_CORE_DIR=$REPO_DIR
+    else
+        GG_CORE_DIR=$REPO_DIR/../gg-core
+    fi
+fi
+
+if [[ -z "${GG_LOADER-}" ]]; then
+    if [[ -f "$REPO_DIR/gg" ]]; then
+        GG_LOADER=$REPO_DIR/gg
+    else
+        GG_LOADER=$REPO_DIR/../gg/gg
+    fi
+fi
+
+for dir in "$GG_CORE_DIR/lib" "$GG_CORE_DIR/commands"; do
+    if [[ ! -d "$dir" ]]; then
+        echo "gg-core not found: $dir (set GG_CORE_DIR)" >&2
+        exit 2
+    fi
+done
+
+if [[ ! -f "$GG_LOADER" ]]; then
+    echo "gg loader not found: $GG_LOADER (set GG_LOADER)" >&2
+    exit 2
+fi
+
+GG_CORE_DIR=$(cd "$GG_CORE_DIR" && pwd)
+GG_LOADER=$(cd "$(dirname "$GG_LOADER")" && pwd)/$(basename "$GG_LOADER")
+export GG_CORE_DIR GG_LOADER
+
+if [[ "$#" -eq 0 ]]; then
+    set -- "$TEST_DIR"/*.test
+fi
+
+passed=0
+failed=0
+failedNames=()
+
+for testFile in "$@"; do
+    # Tests change folders, so use an absolute path.
+    testFile=$(cd "$(dirname "$testFile")" && pwd)/$(basename "$testFile")
+    # List the test functions defined by this file, in file order.
+    testNames=$(grep -o '^test_[A-Za-z0-9_]*' "$testFile")
+
+    for testName in $testNames; do
+        testTemp=$(mktemp -d "${TMPDIR:-/tmp}/gg-test.XXXXXX")
+        output=$(
+            exec 2>&1
+            # shellcheck source=helpers.bash
+            . "$TEST_DIR/helpers.bash"
+            testSetup "$testTemp"
+            # shellcheck disable=SC1090
+            . "$testFile"
+            "$testName"
+        )
+        result=$?
+        rm -rf "${testTemp:?}"
+
+        if [[ "$result" -eq 0 ]]; then
+            passed=$((passed + 1))
+            echo "ok - ${testFile##*/} $testName"
+        else
+            failed=$((failed + 1))
+            failedNames[${#failedNames[@]}]="${testFile##*/} $testName"
+            echo "not ok - ${testFile##*/} $testName"
+            printf '%s\n' "$output" | sed 's/^/    # /'
+        fi
+    done
+done
+
+echo ""
+echo "Bash $BASH_VERSION, $(git --version)"
+echo "$passed passed, $failed failed"
+
+if [[ "$failed" -gt 0 ]]; then
+    printf 'Failed: %s\n' "${failedNames[@]}"
+    exit 1
+fi

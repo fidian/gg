@@ -1,0 +1,139 @@
+#!/usr/bin/env bash
+# Tests share variables through the helpers ($T, $output, $result) and
+# define functions that gg-core calls by name.
+# shellcheck disable=SC2034,SC2154,SC2329
+# Tests for the gg loader: help, init and finding the group folder.
+
+# Loads destFromUrl from the loader without running the loader.
+loadDestFromUrl() {
+    eval "$(sed -n '/^destFromUrl() {/,/^}/p' "$GG_LOADER")"
+}
+
+test_helpOutsideGroup() {
+    run gg help
+    assertEquals 0 "$result" "$output"
+    assertContains "$output" "Git Groups"
+    assertContains "$output" "init URL [DIR]"
+    run gg
+    assertEquals 0 "$result" "$output"
+    assertContains "$output" "init URL [DIR]"
+}
+
+test_otherCommandsNeedGroup() {
+    run gg sync
+    assertEquals 1 "$result" "$output"
+    assertContains "$output" "Must initialize a folder first."
+}
+
+test_initClonesCoreAndManifest() {
+    makeCoreRepo
+    setManifest ""
+    run gg init "$T/manifest.git" group
+    assertEquals 0 "$result" "$output"
+    assertContains "$output" "*** Cloning gg-core: $T/core"
+    assertContains "$output" "*** Cloning manifest: $T/manifest.git"
+    assertContains "$output" "Your next action will probably be: gg sync"
+    assertExists group/.gg/gg-core/lib/command-run
+    assertExists group/.gg/manifest/manifest.ini
+}
+
+test_initInfersFolderFromUrl() {
+    makeCoreRepo
+    setManifest ""
+    mkdir srv
+    git clone -q --bare "$T/manifest.git" "srv/team-manifest.git"
+    run gg init "$T/srv/team-manifest.git/"
+    assertEquals 0 "$result" "$output"
+    assertExists team-manifest/.gg/manifest/manifest.ini
+}
+
+test_destFromUrl() {
+    loadDestFromUrl
+    assertEquals "repo" "$(destFromUrl https://example.com/group/repo.git)"
+    assertEquals "repo" "$(destFromUrl https://example.com/group/repo)"
+    assertEquals "repo" "$(destFromUrl https://example.com/group/repo/)"
+    assertEquals "repo" "$(destFromUrl https://example.com/group/repo.git#branch)"
+    assertEquals "repo" "$(destFromUrl git@example.com:group/repo.git)"
+    assertEquals "repo" "$(destFromUrl example.com:repo.git)"
+    assertEquals "repo" "$(destFromUrl /srv/repo/.git)"
+    assertEquals "" "$(destFromUrl https://example.com/..)"
+    assertEquals "" "$(destFromUrl /)"
+}
+
+test_initRefusesUrlWithoutFolderName() {
+    makeCoreRepo
+    run gg init /
+    assertEquals 1 "$result" "$output"
+    assertContains "$output" "Unable to pick a folder name"
+}
+
+test_initRefusesNonEmptyFolder() {
+    makeCoreRepo
+    setManifest ""
+    mkdir full
+    touch full/.hidden
+    run gg init "$T/manifest.git" full
+    assertEquals 1 "$result" "$output"
+    assertContains "$output" "full is not an empty folder."
+    assertMissing full/.gg
+}
+
+test_initRefusesInitializedFolder() {
+    makeCoreRepo
+    setManifest ""
+    gg init "$T/manifest.git" group > /dev/null 2>&1
+    run gg init "$T/manifest.git" group
+    assertEquals 1 "$result" "$output"
+    assertContains "$output" "group is already an initialized gg folder."
+}
+
+test_initUsesEmptyFolder() {
+    makeCoreRepo
+    setManifest ""
+    mkdir empty
+    run gg init "$T/manifest.git" empty
+    assertEquals 0 "$result" "$output"
+    assertExists empty/.gg/manifest/manifest.ini
+}
+
+# A URL starting with "-" was passed to git clone as an option. It is now
+# always treated as a URL.
+test_initUrlIsNotAnOption() {
+    makeCoreRepo
+    run gg init "--upload-pack=touch $T/pwned;false" group
+    assertEquals 128 "$result" "$output"
+    assertContains "$output" "'--upload-pack=touch $T/pwned;false' does not exist"
+    assertMissing "$T/pwned"
+}
+
+test_initNeedsUrl() {
+    run gg init
+    assertEquals 1 "$result" "$output"
+    assertContains "$output" "Must specify a URL"
+}
+
+test_findsGroupFromSubfolder() {
+    setManifest ""
+    initGroup
+    mkdir -p deep/er
+    cd deep/er || fail "cd"
+    run gg help
+    assertEquals 0 "$result" "$output"
+    assertContains "$output" "sync "
+}
+
+test_runsCoreCommands() {
+    makeRemote alpha
+    setManifest "$(manifestEntry alpha)"
+    initGroup
+    run gg sync
+    assertEquals 0 "$result" "$output"
+    assertExists alpha/file
+    run gg status
+    assertEquals 0 "$result" "$output"
+    assertContains "$output" "*** alpha: clean"
+}
+
+test_coreRepoDefault() {
+    assertContains "$(grep '^coreRepo=' "$GG_LOADER")" "https://github.com/fidian/gg-core.git"
+}
