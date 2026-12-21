@@ -185,7 +185,7 @@ Set `GG_CORE_DIR` to use a [gg-core] checkout somewhere else.  GitHub Actions ru
 License
 -------
 
-This project is licensed under an MIT license with non-advertising and acknowledgment clauses.  See [LICENSE.md](LICENSE.md).
+This project is licensed under the [MIT License](LICENSE.md).
 
 
 [configuration]: https://github.com/fidian/gg-core/blob/master/doc/config.md
