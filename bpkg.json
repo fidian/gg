@@ -1,0 +1,10 @@
+{
+  "name": "gg",
+  "version": "1.0.1",
+  "description": "Git Groups: manage a group of git repositories listed in a manifest.",
+  "license": "MIT",
+  "repo": "fidian/gg",
+  "scripts": [ "gg" ],
+  "files": [ "LICENSE.md" ],
+  "install": "install -m 755 gg $PREFIX/bin/gg"
+}

@@ -19,6 +19,35 @@ jobs:
       - name: ShellCheck
         run: shellcheck -x gg test/run test/helpers.bash test/*.test
 
+  # gg is published to bpm (bpm.ini) and bpkg (bpkg.json).
+  package:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - name: Install bpm
+        run: |
+          # Always the latest bpm from master, not pinned to a release.
+          mkdir -p "$RUNNER_TEMP/bin"
+          curl -fsSL -o "$RUNNER_TEMP/bin/bpm" https://raw.githubusercontent.com/bpm-rocks/bpm/master/bpm
+          chmod 755 "$RUNNER_TEMP/bin/bpm"
+          echo "$RUNNER_TEMP/bin" >> "$GITHUB_PATH"
+      - name: Check bpkg.json is valid JSON
+        run: python3 -m json.tool bpkg.json > /dev/null
+      - name: Check the versions match
+        run: |
+          version=$(sed -n 's/^version=//p' bpm.ini)
+          python3 -c 'import json, sys; sys.exit(json.load(open("bpkg.json"))["version"] != sys.argv[1])' "$version"
+      - name: Check bpm install
+        run: |
+          project=$(mktemp -d)
+          printf '[package]\nname=gg-check\n' > "$project/bpm.ini"
+          cd "$project"
+          bpm version
+          bpm install gg "$GITHUB_WORKSPACE"
+          bpm-modules/.bin/gg help | grep -q "Git Groups"
+
   test:
     runs-on: ubuntu-latest
     strategy:

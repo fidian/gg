@@ -18,7 +18,21 @@ Requirements
 Installation
 ------------
 
-Simply download `gg` and put it in your path.
+`gg` is a single file.  Install it with a package manager or download it.
+
+With [bpm](https://github.com/bpm-rocks/bpm), the Bash package manager:
+
+    bpm install gg
+
+This installs `gg` into `~/.bpm/.bin/` (outside a bpm project), so add that folder to your `PATH`.  Use `bpm install -g gg` to install it for every user.
+
+With [bpkg](https://github.com/bpkg/bpkg):
+
+    bpkg install -g fidian/gg
+
+This installs `gg` into `~/.local/bin/` (or `/usr/local/bin/` as root).  Set `PREFIX` to install somewhere else, such as `PREFIX=$HOME bpkg install -g fidian/gg` for `~/bin/`.  Without `-g`, `bpkg install fidian/gg` installs `gg` into `deps/bin/` of the current folder.
+
+Or download it with curl:
 
     # Step 1:  Download with curl ...
     curl -fsSL https://raw.githubusercontent.com/fidian/gg/master/gg -o gg
@@ -26,7 +40,7 @@ Simply download `gg` and put it in your path.
     wget https://raw.githubusercontent.com/fidian/gg/master/gg
 
     # To get a specific release instead of the latest code, use the tag
-    # in place of "master", such as .../fidian/gg/1.0.0/gg
+    # in place of "master", such as .../fidian/gg/1.0.1/gg
 
     # Step 2:  Make the file executable.
     chmod 755 gg
@@ -34,7 +48,7 @@ Simply download `gg` and put it in your path.
     # Step 3:  Move gg somewhere to be in your path.
     # This is for a system-wide installation:
     sudo mv gg /usr/local/bin
-    
+
     # A bit safer would be to put executables in ~/bin and make sure it
     # is in your path.
     mv gg ~/bin
