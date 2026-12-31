@@ -323,6 +323,7 @@ test_explainsRejectedMetaDir() {
 
     mv .gg/gg-core "$T/dev"
     checkRejected "gg-core is missing. To clone it:"
+    assertNotContains "$output" "Keep its manifest.ini"
     assertNotContains "$output" "manifest is"
     # The command works as it is shown.
     output=$(gg status 2>&1) || true
@@ -335,6 +336,11 @@ test_explainsRejectedMetaDir() {
     repair
     assertEquals "$T/dev" "$(readlink .gg/gg-core.link)"
     rm -rf .gg/gg-core .gg/gg-core.link
+    # A relative link: the copy is from the real path.
+    ln -s ../../dev .gg/gg-core
+    checkRejected "    cp -R $T/dev $T/group/.gg/gg-core"
+    repair
+    rm -rf .gg/gg-core .gg/gg-core.link
     ln -s "$T/missing" .gg/gg-core
     checkRejected "It leads nowhere."
     rm .gg/gg-core
@@ -342,6 +348,7 @@ test_explainsRejectedMetaDir() {
     mv .gg/gg-core/.git "$T/core-git"
     ln -s "$T/core-git" .gg/gg-core/.git
     checkRejected "gg-core is not a git clone with its own .git folder."
+    assertNotContains "$output" "Keep its manifest.ini"
     rm .gg/gg-core/.git
     mv "$T/core-git" .gg/gg-core/.git
     mv .gg/manifest/.git "$T/manifest-git"
