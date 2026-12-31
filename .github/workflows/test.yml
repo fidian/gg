@@ -38,6 +38,7 @@ jobs:
       - name: Check the versions match
         run: |
           version=$(sed -n 's/^version=//p' bpm.ini)
+          test "$(./gg --version)" = "gg $version"
           python3 -c 'import json, sys; sys.exit(json.load(open("bpkg.json"))["version"] != sys.argv[1])' "$version"
       - name: Check bpm install
         run: |

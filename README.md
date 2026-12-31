@@ -82,11 +82,16 @@ Examples:
 
 ### `gg help`
 
-Shows a help message.  When used in an initialized directory, the help message will list many more commands.
+Shows a help message, the same as `gg --help` and `gg -h`.  When used in an initialized directory, the help message will list many more commands.
 
 Examples:
 
     gg help
+
+
+### `gg --version`
+
+Shows the version of `gg` itself, such as `gg 1.1.0`.  It works everywhere, inside or outside an initialized folder.
 
 
 ### `gg init REMOTE [DEST]`

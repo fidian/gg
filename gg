@@ -9,6 +9,7 @@
 #/ Usage:
 #/
 #/    gg COMMAND [OPTIONS]
+#/    gg --version
 #/
 #
 # Want more?  Head over to the website
@@ -26,6 +27,7 @@ unset CDPATH GIT_DIR GIT_WORK_TREE GIT_INDEX_FILE GIT_OBJECT_DIRECTORY \
     GIT_COMMON_DIR GIT_PREFIX GIT_NAMESPACE GIT_ALTERNATE_OBJECT_DIRECTORIES
 
 programName=gg
+releaseVersion=1.1.0  # The same as in bpm.ini and bpkg.json
 # Used by gg-core's min-version-check.
 # shellcheck disable=SC2034
 programVersion=2  # Change when internals are updated
@@ -143,8 +145,8 @@ cmdHelp() {
 
     if ! commandHelp 2>/dev/null; then
         cat << EOF
-   help            Show this help message.  A much better help message
-                   appears after you init a repository.
+   help            Show this help message, also with --help and -h.  A much
+                   better help message appears after you init a repository.
    init URL [DIR]  Initialize a group of repositories.  The URL is the
                    location of a git repository and DIR is where it goes.
                    The DIR can be automatically inferred from URL.
@@ -185,15 +187,17 @@ cmdInit() {
     allowSignals
 
     if [[ -d "$target" ]]; then
-        if [[ -e "$target/$metaDir" ]]; then
-            if isMetaDir "$target/$metaDir"; then
-                echo "$dest is already an initialized gg folder." >&2
-            else
-                echo "$dest has an incomplete $metaDir folder. Remove $metaDir to start again." >&2
-            fi
-
+        if isMetaDir "$target/$metaDir"; then
+            echo "$dest is already an initialized gg folder." >&2
             exit 1
         fi
+
+        for file in "$target/$metaDir" "$target/$metaDir.partial"; do
+            if [[ -e "$file" ]]; then
+                echo "An earlier init did not finish. Remove $file to start again." >&2
+                exit 1
+            fi
+        done
 
         # Without these permissions the check below would find nothing.
         if [[ ! -r "$target" || ! -x "$target" ]]; then
@@ -227,19 +231,22 @@ cmdInit() {
     root=${root%/}
     status "Creating meta dir: $metaDir"
     trap '' HUP INT TERM
-    mkdir "$root/$metaDir"
-    initMadeMeta=$root/$metaDir
+    mkdir "$root/$metaDir.partial"
+    initMadeMeta=$root/$metaDir.partial
     allowSignals
 
     # This stays in the current folder, so relative URLs work the same as with
     # "git clone". "--" keeps a URL that starts with "-" from being read as an
     # option.
     status "Cloning gg-core: $coreRepo"
-    git clone -- "$coreRepo" "$root/$metaDir/gg-core"
+    git clone -- "$coreRepo" "$initMadeMeta/gg-core"
 
     status "Cloning manifest: $1"
-    git clone -- "$1" "$root/$metaDir/manifest"
+    git clone -- "$1" "$initMadeMeta/manifest"
 
+    # Only a complete folder gets the real name, even after a power failure.
+    trap '' HUP INT TERM
+    mv "$initMadeMeta" "$root/$metaDir"
     trap - EXIT HUP INT TERM
     status "Initialization complete."
     echo "Your next action will probably be: $programName sync"
@@ -336,7 +343,12 @@ status() {
     printf '%s\n' "${message//[[:cntrl:]]/?}"
 }
 
-if [[ -z "${1-}" ]] || [[ "$1" == "help" ]]; then
+if [[ "${1-}" == "--version" ]]; then
+    echo "$programName $releaseVersion"
+    exit
+fi
+
+if [[ -z "${1-}" || "$1" == "help" || "$1" == "--help" || "$1" == "-h" ]]; then
     # Without a usable group, this shows the basic help.
     if findMetaDir && checkMetaDirOwner; then
         loadCore || :

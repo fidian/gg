@@ -384,7 +384,7 @@ test_initRefusedKeepsExistingGroup() {
     mkdir -p partial/.gg/gg-core
     run gg init "$T/manifest.git" partial
     assertEquals 1 "$result" "$output"
-    assertContains "$output" "partial has an incomplete .gg folder."
+    assertContains "$output" "Remove ./partial/.gg to start again."
     assertExists partial/.gg/gg-core
 }
 
@@ -402,7 +402,11 @@ test_initCleansUpAfterSignal() {
         sleep 0.1
     done
 
-    assertExists a/group/.gg/gg-core/.git
+    assertExists a/group/.gg.partial/gg-core/.git
+    assertMissing a/group/.gg
+    # After "kill -9" this folder stays.
+    run gg init "$T/manifest.git" a/group
+    assertContains "$output" "Remove ./a/group/.gg.partial to start again."
     kill -TERM "$pid"
     touch go
     result=0
@@ -479,4 +483,31 @@ test_runsFromSubfolder() {
     run gg status
     assertEquals 0 "$result" "$output"
     assertContains "$output" "*** alpha: clean"
+}
+
+test_helpOptions() {
+    local expected
+
+    expected=$(gg help)
+    assertEquals "$expected" "$(gg --help)"
+    assertEquals "$expected" "$(gg -h)"
+    setManifest ""
+    initGroup
+    expected=$(gg help)
+    assertContains "$expected" "sync "
+    assertEquals "$expected" "$(gg --help)"
+    assertEquals "$expected" "$(gg -h)"
+}
+
+# The version is in three files.
+test_version() {
+    run gg --version
+    assertEquals 0 "$result" "$output"
+    assertEquals "gg $(sed -n 's/^version=//p' "$REPO_DIR/bpm.ini")" "$output"
+    assertEquals "$output" "gg $(sed -n 's/^ *"version": "\(.*\)",$/\1/p' "$REPO_DIR/bpkg.json")"
+    # It does not need gg-core.
+    setManifest ""
+    initGroup
+    echo 'if then' >> .gg/gg-core/lib/status
+    assertEquals "$output" "$(gg --version 2>&1)"
 }
