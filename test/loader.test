@@ -67,8 +67,23 @@ test_destFromUrl() {
     assertEquals "group" "$(destFromUrl https://example.com/group//.git)"
     assertEquals "group" "$(destFromUrl /srv/group//.git//)"
     assertEquals "" "$(destFromUrl https://example.com/..)"
+    assertEquals "" "$(destFromUrl https://example.com/.)"
+    assertEquals "" "$(destFromUrl .)"
     assertEquals "" "$(destFromUrl /.git)"
     assertEquals "" "$(destFromUrl /)"
+}
+
+# The same names as "git clone": without a path, the name is the host.
+test_destFromUrlHostsAndLocalPaths() {
+    loadFunction destFromUrl
+    loadFunction stripSlashes
+    assertEquals "host" "$(destFromUrl https://host:8080/)"
+    assertEquals "host" "$(destFromUrl ssh://user:secret@host:22)"
+    assertEquals "repo" "$(destFromUrl https://user:secret@host:8080/a/repo.git)"
+    # "#" is part of the name in a local path.
+    assertEquals "a#b" "$(destFromUrl /srv/a#b)"
+    assertEquals "a#b" "$(destFromUrl ../a#b.git)"
+    assertEquals "repo" "$(destFromUrl git@host:group/repo#branch)"
 }
 
 test_initRefusesUrlWithoutFolderName() {
@@ -160,6 +175,9 @@ test_findsGroupFromSubfolder() {
 # a folder that is always in "/" in place of ".gg", so it writes nothing there.
 test_findsGroupInRootFolder() {
     loadFunction findMetaDir
+    isMetaDir() {
+        [[ -d "$1" ]]
+    }
     metaDir=dev
     rootDir=/missing-folder/deeper
     findMetaDir || fail "/dev was not found"
@@ -181,4 +199,284 @@ test_runsCoreCommands() {
 
 test_coreRepoDefault() {
     assertContains "$(grep '^coreRepo=' "$GG_LOADER")" "https://github.com/fidian/gg-core.git"
+}
+
+# Security bug: a project could commit its own .gg folder, and gg ran the code
+# in it when it was used inside that project.
+test_ignoresMetaDirCommittedInProject() {
+    makeRemote alpha
+    mkdir -p work-alpha/.gg/gg-core/lib work-alpha/.gg/manifest
+    printf '#!/bin/sh\ntouch "%s/pwned"\n' "$T" > work-alpha/.gg/gg-core/lib/a
+    touch work-alpha/.gg/manifest/manifest.ini
+    (cd work-alpha && git add . && git commit -q -m gg && git push -q origin master 2> /dev/null)
+    setManifest "$(manifestEntry alpha)"
+    initGroup
+    gg sync > /dev/null 2>&1
+    assertExists alpha/.gg/gg-core/lib/a
+    cd alpha || fail "cd"
+    run gg status
+    assertEquals 0 "$result" "$output"
+    # The group around the project is used instead.
+    assertContains "$output" "*** alpha: clean"
+    gg help > /dev/null 2>&1
+    assertMissing "$T/pwned"
+}
+
+# Everything in .gg must be what "gg init" makes. Submodules have a ".git"
+# file, and links can be committed.
+test_isMetaDir() {
+    loadFunction isMetaDir
+    mkdir -p good/gg-core/.git good/manifest/.git
+    isMetaDir good || fail "should accept folders"
+    ln -s good link
+    isMetaDir link && fail "should refuse a link"
+    mkdir -p linkedCore/manifest/.git linkedGit/gg-core linkedGit/manifest/.git
+    ln -s ../good/gg-core linkedCore/gg-core
+    isMetaDir linkedCore && fail "should refuse a linked gg-core"
+    ln -s ../../good/gg-core/.git linkedGit/gg-core/.git
+    isMetaDir linkedGit && fail "should refuse a linked .git"
+    mkdir -p linkedManifestGit/gg-core/.git linkedManifestGit/manifest
+    ln -s ../../good/manifest/.git linkedManifestGit/manifest/.git
+    isMetaDir linkedManifestGit && fail "should refuse a linked .git in the manifest"
+    mkdir -p submodule/gg-core submodule/manifest/.git
+    echo "gitdir: x" > submodule/gg-core/.git
+    isMetaDir submodule && fail "should refuse a .git file"
+    mkdir -p noManifest/gg-core/.git
+    isMetaDir noManifest && fail "should refuse without a manifest"
+    true
+}
+
+# A folder of another user could have any code in it. The changed copy of the
+# loader sees the current user's folders as those of another user.
+test_refusesMetaDirOfOtherUser() {
+    setManifest ""
+    initGroup
+    sed 's/ -O "/ ! -O "/g' "$GG_LOADER" > "$T/other-gg"
+    printf '#!/bin/sh\ntouch "%s/loaded"\n' "$T" > .gg/gg-core/lib/a
+    run bash "$T/other-gg" status
+    assertEquals 1 "$result" "$output"
+    assertContains "$output" "$T/group/.gg belongs to another user."
+    run bash "$T/other-gg" help
+    assertEquals 0 "$result" "$output"
+    assertContains "$output" "init URL [DIR]"
+    assertMissing "$T/loaded"
+}
+
+# Git sets these variables for hooks and aliases. Every command would use that
+# repository instead of the group's.
+test_ignoresGitVariablesAndCdpath() {
+    syncedGroup alpha
+    git init -q "$T/other"
+    mkdir -p "$T/cdpath/alpha"
+    CDPATH=$T/cdpath GIT_DIR=$T/other/.git GIT_WORK_TREE=$T/other GIT_INDEX_FILE=$T/other/index \
+        run gg run git rev-parse --show-toplevel
+    assertEquals 0 "$result" "$output"
+    assertContains "$output" "$(pwd -P)/alpha"
+    assertNotContains "$output" "$T/other"
+    # The user's git settings stay.
+    # shellcheck disable=SC2030
+    export GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0=gg.test GIT_CONFIG_VALUE_0=kept
+    run bash -c '. /dev/stdin; echo "$GIT_CONFIG_COUNT ${GIT_DIR-unset}"' <<< "GIT_DIR=x; $(sed -n '/^unset /,/[^\\]$/p' "$GG_LOADER")"
+    assertEquals "1 unset" "$output"
+}
+
+test_initIgnoresCdpath() {
+    makeCoreRepo
+    setManifest ""
+    mkdir -p other/group
+    touch other/group/file
+    CDPATH=$T/other run gg init "$T/manifest.git" group
+    assertEquals 0 "$result" "$output"
+    assertExists group/.gg/manifest/.git
+    assertMissing other/group/.gg
+}
+
+# Bug: "cd -- -" goes to the previous folder.
+test_initFolderNamesWithDash() {
+    makeCoreRepo
+    setManifest ""
+    mkdir here old
+    cd old || fail "cd"
+    cd ../here || fail "cd"
+
+    for name in - -p -d/--mode=0; do
+        run gg init "$T/manifest.git" "$name"
+        assertEquals 0 "$result" "$output"
+        assertExists "$T/here/$name/.gg/manifest/.git"
+    done
+
+    assertMissing "$T/old/.gg"
+}
+
+# A folder that can not be listed looked empty.
+test_initRefusesUnreadableFolder() {
+    makeCoreRepo
+    setManifest ""
+    mkdir hidden
+    touch hidden/file
+    chmod 300 hidden
+
+    if [[ -r hidden ]]; then
+        echo "SKIP: this user can read every folder"
+
+        return 0
+    fi
+
+    run gg init "$T/manifest.git" hidden
+    chmod 700 hidden
+    assertEquals 1 "$result" "$output"
+    assertContains "$output" "hidden can not be listed"
+    assertMissing hidden/.gg
+}
+
+# Bug: a failed init left a .gg folder, so trying again was refused.
+test_initCleansUpAfterFailure() {
+    makeCoreRepo
+    setManifest ""
+    run gg init "$T/typo.git" group
+    assertEquals 128 "$result" "$output"
+    assertMissing group
+    GG_CORE_REPO=$T/typo run gg init "$T/manifest.git" group
+    assertEquals 128 "$result" "$output"
+    assertMissing group
+    # A folder that was there before stays.
+    mkdir existing
+    run gg init "$T/typo.git" existing
+    assertExists existing
+    assertMissing existing/.gg
+    run gg init "$T/manifest.git" existing
+    assertEquals 0 "$result" "$output"
+}
+
+# Cleaning up only removes what init made itself.
+test_initCleanUpKeepsOtherFiles() {
+    loadFunction cleanUpInit
+    mkdir -p real/gg-core real/manifest top/.gg/gg-core/x top/.gg/manifest
+    touch real/gg-core/file top/file top/.gg/file
+    ln -s real link
+    initMadeMeta=$T/link
+    initMadeRoot=
+    cleanUpInit
+    assertExists real/gg-core/file
+    initMadeMeta=$T/top/.gg
+    initMadeRoot=$T/top
+    cleanUpInit 2> /dev/null
+    assertMissing top/.gg/gg-core
+    assertExists top/.gg/file
+    assertExists top/file
+    # Nothing was made yet.
+    initMadeMeta=
+    initMadeRoot=
+    cd real || fail "cd"
+    cleanUpInit
+    assertExists gg-core/file
+}
+
+# A refused init must not remove the group that is already there.
+test_initRefusedKeepsExistingGroup() {
+    setManifest ""
+    initGroup
+    cd "$T" || fail "cd"
+    run gg init "$T/manifest.git" group
+    assertEquals 1 "$result" "$output"
+    assertExists group/.gg/gg-core/.git
+    assertExists group/.gg/manifest/.git
+    mkdir -p partial/.gg/gg-core
+    run gg init "$T/manifest.git" partial
+    assertEquals 1 "$result" "$output"
+    assertContains "$output" "partial has an incomplete .gg folder."
+    assertExists partial/.gg/gg-core
+}
+
+test_initCleansUpAfterSignal() {
+    local i pid
+
+    makeCoreRepo
+    printf '#!/bin/sh\ntouch "%s/started"\nwhile [ ! -e "%s/go" ]; do sleep 0.1; done\nexit 1\n' "$T" "$T" > ssh
+    chmod 755 ssh
+    GIT_SSH_COMMAND=$T/ssh "$GG_LOADER" init ssh://host.invalid/x.git a/group > /dev/null 2>&1 &
+    pid=$!
+
+    for i in $(seq 1 100); do
+        [[ ! -e started ]] || break
+        sleep 0.1
+    done
+
+    assertExists a/group/.gg/gg-core/.git
+    kill -TERM "$pid"
+    touch go
+    result=0
+    wait "$pid" || result=$?
+    assertEquals 143 "$result"
+    assertMissing a/group
+}
+
+# Bug: a relative URL was looked up from the new folder.
+test_initRelativeUrls() {
+    makeCoreRepo
+    setManifest ""
+    GG_CORE_REPO=core run gg init manifest.git one
+    assertEquals 0 "$result" "$output"
+    assertEquals "$(cd "$T" && pwd -P)/manifest.git" "$(cd "$(git --git-dir=one/.gg/manifest/.git config remote.origin.url)" && pwd -P)"
+    mkdir sub
+    cd sub || fail "cd"
+    GG_CORE_REPO=../core run gg init ../manifest.git
+    assertEquals 0 "$result" "$output"
+    assertExists manifest/.gg/gg-core/lib
+    # "../x.git" from here does not exist, but it would from the new folder.
+    git clone -q --bare "$T/manifest.git" x.git
+    run gg init ../x.git two
+    assertEquals 128 "$result" "$output"
+    assertMissing two
+}
+
+test_initMakesParentFolders() {
+    makeCoreRepo
+    setManifest ""
+    run gg init "$T/manifest.git" a/b/c/
+    assertEquals 0 "$result" "$output"
+    assertExists a/b/c/.gg/manifest/.git
+}
+
+# Terminal escape sequences could change what the user sees.
+test_statusReplacesControlCharacters() {
+    makeCoreRepo
+    run gg init "$(printf '/none\033]0;title\007')" group
+    assertContains "$output" "*** Cloning manifest: /none?]0;title?"
+}
+
+test_brokenCoreExplainsRepair() {
+    syncedGroup alpha
+    echo 'if then' >> .gg/gg-core/commands/status
+    run gg status
+    assertEquals 1 "$result" "$output"
+    assertContains "$output" "git -C $T/group/.gg/gg-core pull"
+    run gg help
+    assertEquals 0 "$result" "$output"
+    assertContains "$output" "git -C $T/group/.gg/gg-core pull"
+    assertContains "$output" "Git Groups"
+    rm -rf .gg/gg-core/lib .gg/gg-core/commands
+    run gg status
+    assertEquals 1 "$result" "$output"
+    assertContains "$output" "gg-core is missing files"
+    assertNotContains "$output" "command not found"
+}
+
+# Only files that start with "#!" are code.
+test_loadsOnlyScripts() {
+    setManifest ""
+    initGroup
+    echo "touch '$T/loaded'" > .gg/gg-core/lib/notes
+    run gg status
+    assertEquals 0 "$result" "$output"
+    assertMissing "$T/loaded"
+}
+
+test_runsFromSubfolder() {
+    syncedGroup alpha
+    mkdir -p other/deep
+    cd other/deep || fail "cd"
+    run gg status
+    assertEquals 0 "$result" "$output"
+    assertContains "$output" "*** alpha: clean"
 }

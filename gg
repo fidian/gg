@@ -17,8 +17,13 @@
 # https://github.com/fidian/gg-core - The bulk of the project
 
 set -eEu -o pipefail
-shopt -s extdebug
 IFS=$'\n\t'
+
+# With CDPATH, "cd folder" may go somewhere else. The git variables point git
+# at one fixed repository (git sets them for hooks and aliases), so every
+# command would change that one instead of the group's repositories.
+unset CDPATH GIT_DIR GIT_WORK_TREE GIT_INDEX_FILE GIT_OBJECT_DIRECTORY \
+    GIT_COMMON_DIR GIT_PREFIX GIT_NAMESPACE GIT_ALTERNATE_OBJECT_DIRECTORIES
 
 programName=gg
 # Used by gg-core's min-version-check.
@@ -27,6 +32,8 @@ programVersion=2  # Change when internals are updated
 metaDir=.gg  # Updated to a full path later
 rootDir=$PWD  # Updated to auto detect parent later
 coreRepo=${GG_CORE_REPO:-https://github.com/fidian/gg-core.git}
+initMadeMeta=  # Folders that this "gg init" created, see cleanUpInit
+initMadeRoot=
 
 errorNoMetaDir() {
     cat >&2 <<EOF
@@ -39,9 +46,13 @@ EOF
     return 1
 }
 
+# Looks for the group folder, starting in the current folder and going up.
+# Sets metaDir and rootDir.
+#
+# Returns 1 when there is none.
 findMetaDir() {
     while [[ -n "$rootDir" ]]; do
-        if [[ -d "$rootDir/$metaDir" ]]; then
+        if isMetaDir "$rootDir/$metaDir"; then
             metaDir="$rootDir/$metaDir"
             return 0
         fi
@@ -50,7 +61,7 @@ findMetaDir() {
     done
 
     # Allow the root to be in / (highly inadvisable, but possible)
-    if [[ -d "/$metaDir" ]]; then
+    if isMetaDir "/$metaDir"; then
         metaDir="/$metaDir"
         rootDir=/
         return 0
@@ -59,15 +70,70 @@ findMetaDir() {
     return 1
 }
 
+# Checks that a .gg folder was made by "gg init" and is not part of a project.
+# gg runs the code in .gg/gg-core, and a project could commit its own .gg.
+# Git can not commit anything named ".git", so real ".git" folders show that
+# these are clones. A submodule has a ".git" file, and links could lead to any
+# clone.
+#
+# $1 - Path of the .gg folder.
+isMetaDir() {
+    [[ ! -L "$1" && ! -L "$1/gg-core" ]] &&
+        [[ -d "$1/gg-core/.git" && ! -L "$1/gg-core/.git" ]] &&
+        [[ -d "$1/manifest/.git" && ! -L "$1/manifest/.git" ]]
+}
+
+# Another user's .gg, such as one in a shared folder like /tmp, could run any
+# code as the current user.
+#
+# Returns 1 and shows a message when metaDir belongs to someone else.
+checkMetaDirOwner() {
+    if [[ -O "$metaDir" && -O "$metaDir/gg-core" ]]; then
+        return 0
+    fi
+
+    cat >&2 <<EOF
+$metaDir belongs to another user.
+
+$programName runs the code in that folder, so it only uses folders that you own.
+EOF
+    return 1
+}
+
+# Loads the functions and commands from gg-core, then the manifest. gg-core
+# calls this too, after it was updated. Files that do not start with "#!" are
+# not code.
+#
+# Returns 1 and shows a message when gg-core does not work.
 loadCore() {
-    for F in "$metaDir/gg-core/lib/"* "$metaDir/gg-core/commands/"*; do
-        if [[ -f "$F" ]] && [[ "$(head -n 1 "$F")" == "#!"* ]]; then
+    local file
+
+    for file in "$metaDir/gg-core/lib/"* "$metaDir/gg-core/commands/"*; do
+        if [[ -f "$file" ]] && [[ "$(head -n 1 "$file")" == "#!"* ]]; then
+            # A syntax error ends the whole script in Bash 3.2, so look for
+            # it first there.
             # shellcheck disable=SC1090
-            . "$F"
+            if [[ "${BASH_VERSINFO[0]}" -lt 4 ]] && ! "$BASH" -n "$file" || ! . "$file"; then
+                errorCoreBroken
+                return 1
+            fi
         fi
     done
 
+    if ! declare -F manifestLoad commandRun commandHelp > /dev/null; then
+        errorCoreBroken
+        return 1
+    fi
+
     manifestLoad
+}
+
+errorCoreBroken() {
+    cat >&2 <<EOF
+gg-core is missing files or has an error. To repair it, get its latest version:
+
+    git -C $(printf '%q' "$metaDir/gg-core") pull
+EOF
 }
 
 cmdHelp() {
@@ -87,7 +153,7 @@ EOF
 }
 
 cmdInit() {
-    local dest file
+    local dest file root target
 
     if [[ -z "${1-}" ]]; then
         echo "Must specify a URL" >&2
@@ -105,39 +171,104 @@ cmdInit() {
         dest=$2
     fi
 
-    if [[ -d "$dest" ]]; then
-        if [[ -e "$dest/.gg" ]]; then
-            echo "$dest is already an initialized gg folder." >&2
+    # "./" keeps names such as "-" (the previous folder for "cd") and "-p"
+    # from being read as options.
+    target=$dest
+
+    if [[ "$target" != /* ]]; then
+        target=./$target
+    fi
+
+    # From here on, whatever this run creates is removed again unless init
+    # completes. Signals only end the script, which runs the EXIT trap.
+    trap cleanUpInit EXIT
+    allowSignals
+
+    if [[ -d "$target" ]]; then
+        if [[ -e "$target/$metaDir" ]]; then
+            if isMetaDir "$target/$metaDir"; then
+                echo "$dest is already an initialized gg folder." >&2
+            else
+                echo "$dest has an incomplete $metaDir folder. Remove $metaDir to start again." >&2
+            fi
+
+            exit 1
+        fi
+
+        # Without these permissions the check below would find nothing.
+        if [[ ! -r "$target" || ! -x "$target" ]]; then
+            echo "$dest can not be listed, so it may not be empty." >&2
             exit 1
         fi
 
         # Match against "*", ".*" and "..*" where it does not match against
         # the directories "." nor "..". A pattern without matches stays as it
         # is, so check that the file exists. "-L" finds broken symbolic links.
-        for file in "$dest"/* "$dest"/.[^.]* "$dest"/..?*; do
+        for file in "$target"/* "$target"/.[^.]* "$target"/..?*; do
             if [[ -e "$file" || -L "$file" ]]; then
                 echo "$dest is not an empty folder." >&2
                 exit 1
             fi
         done
+
+        root=$(cd "$target" && pwd -P)
     else
-        mkdir -- "$dest"
+        # Only the last folder is made without "-p", so it is certain that
+        # this run made it.
+        target=$(stripSlashes "$target")
+        mkdir -p "${target%/*}/"
+        trap '' HUP INT TERM
+        mkdir "$target"
+        root=$(cd "$target" && pwd -P)
+        initMadeRoot=$root
+        allowSignals
     fi
 
-    cd -- "$dest"
-
+    root=${root%/}
     status "Creating meta dir: $metaDir"
-    mkdir -p "$metaDir"
+    trap '' HUP INT TERM
+    mkdir "$root/$metaDir"
+    initMadeMeta=$root/$metaDir
+    allowSignals
 
-    # "--" keeps a URL that starts with "-" from being read as an option.
+    # This stays in the current folder, so relative URLs work the same as with
+    # "git clone". "--" keeps a URL that starts with "-" from being read as an
+    # option.
     status "Cloning gg-core: $coreRepo"
-    git clone -- "$coreRepo" "$metaDir/gg-core"
+    git clone -- "$coreRepo" "$root/$metaDir/gg-core"
 
     status "Cloning manifest: $1"
-    git clone -- "$1" "$metaDir/manifest"
+    git clone -- "$1" "$root/$metaDir/manifest"
 
+    trap - EXIT HUP INT TERM
     status "Initialization complete."
     echo "Your next action will probably be: $programName sync"
+}
+
+# Ends the script for these signals, after the running command has ended. They
+# are ignored while cmdInit creates a folder and remembers that it did.
+allowSignals() {
+    trap 'exit 129' HUP
+    trap 'exit 130' INT
+    trap 'exit 143' TERM
+}
+
+# Removes what an unfinished "gg init" created, so it can be tried again.
+#
+# initMadeMeta and initMadeRoot are physical paths (without links) and only
+# set after this run's own "mkdir" made the folder. Only the two clones are
+# deleted with their contents; rmdir keeps every folder that has anything else.
+cleanUpInit() {
+    trap '' HUP INT TERM
+
+    if [[ -n "$initMadeMeta" && -d "$initMadeMeta" && ! -L "$initMadeMeta" ]]; then
+        rm -rf "$initMadeMeta/gg-core" "$initMadeMeta/manifest" || :
+        rmdir "$initMadeMeta" || :
+    fi
+
+    if [[ -n "$initMadeRoot" && ! -L "$initMadeRoot" ]]; then
+        rmdir "$initMadeRoot" 2> /dev/null || :
+    fi
 }
 
 # Works out the folder name for "gg init URL" the way "git clone" does.
@@ -146,9 +277,26 @@ cmdInit() {
 #
 # Writes the folder name, which is empty when none could be found.
 destFromUrl() {
-    local dest
+    local dest host
 
-    dest=${1%%#*}
+    dest=$1
+
+    # A URL has "://" or, like git@example.com:group.git, a colon before the
+    # first slash. Anything else is a local path, where "#" is part of a name.
+    if [[ "$dest" == *://* || "${dest%%/*}" == *:* ]]; then
+        dest=${dest%%#*}
+        dest=${dest#*://}
+        host=${dest%%/*}
+        dest=${dest#"$host"}
+        # Remove "user:password@", and a port when there is no path.
+        host=${host##*@}
+
+        if [[ -z "$(stripSlashes "$dest")" && "${host##*:}" != *[!0-9]* ]]; then
+            host=${host%:*}
+        fi
+
+        dest=$host$dest
+    fi
 
     # Remove trailing slashes and a trailing "/.git", which can have more
     # slashes in front of it.
@@ -179,19 +327,21 @@ stripSlashes() {
     echo "$path"
 }
 
+# Shows a message. URLs and names may come from others, so control characters,
+# which could change what the terminal shows, are replaced.
 status() {
-    local IFS=" "
+    local IFS=" " message
 
-    echo "*** $*"
+    message="*** $*"
+    printf '%s\n' "${message//[[:cntrl:]]/?}"
 }
 
 if [[ -z "${1-}" ]] || [[ "$1" == "help" ]]; then
-    if ! findMetaDir; then
-        cmdHelp
-        exit
+    # Without a usable group, this shows the basic help.
+    if findMetaDir && checkMetaDirOwner; then
+        loadCore || :
     fi
 
-    loadCore
     cmdHelp
     exit
 fi
@@ -207,6 +357,7 @@ if ! findMetaDir; then
     exit
 fi
 
+checkMetaDirOwner
 cd "$rootDir"
 loadCore
 commandRun "$@"
