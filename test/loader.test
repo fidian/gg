@@ -179,6 +179,7 @@ test_findsGroupInRootFolder() {
         [[ -d "$1" ]]
     }
     metaDir=dev
+    rejectedMetaDir=
     rootDir=/missing-folder/deeper
     findMetaDir || fail "/dev was not found"
     assertEquals "/" "$rootDir"
@@ -260,6 +261,103 @@ test_refusesMetaDirOfOtherUser() {
     assertEquals 0 "$result" "$output"
     assertContains "$output" "init URL [DIR]"
     assertMissing "$T/loaded"
+
+    # Only one of the two folders belongs to someone else.
+    for folder in '$metaDir' '$metaDir/gg-core'; do
+        script=$(cat "$GG_LOADER")
+        printf '%s\n' "${script/-O \"$folder\"/! -O \"$folder\"}" > "$T/other-gg"
+        ! cmp -s "$GG_LOADER" "$T/other-gg" || fail "nothing replaced for $folder"
+        run bash "$T/other-gg" status
+        assertEquals 1 "$result" "$folder: $output"
+        assertContains "$output" "belongs to another user."
+        assertMissing "$T/loaded"
+    done
+}
+
+# A .gg that can not be used is not the same as none.
+test_explainsRejectedMetaDir() {
+    setManifest ""
+    initGroup
+    echo "filter.tags=x" > .gg/config
+    mkdir sub
+
+    checkRejected() {
+        local folder
+
+        for folder in . sub; do
+            result=0
+            output=$(cd "$folder" && gg status 2>&1) || result=$?
+            assertEquals 1 "$result" "$output"
+            assertContains "$output" "*** This .gg folder can not be used: $T/group/.gg"
+            assertContains "$output" "$1"
+            assertNotContains "$output" "Must initialize"
+        done
+
+        run gg init "$T/manifest.git" "$T/group"
+        assertEquals 1 "$result" "$output"
+        assertContains "$output" "$1"
+        assertNotContains "$output" "emove"
+        assertNotContains "$output" "elete"
+        run gg help
+        assertEquals 0 "$result" "$output"
+        assertContains "$output" "init URL [DIR]"
+    }
+
+    mv .gg/gg-core "$T/dev"
+    checkRejected "gg-core is missing. To clone it:"
+    assertNotContains "$output" "manifest is"
+    # The command works as it is shown.
+    output=$(gg status 2>&1) || true
+    eval "$(printf '%s\n' "$output" | grep 'git clone')" 2> /dev/null
+    run gg help
+    assertContains "$output" "sync "
+    rm -rf .gg/gg-core
+    ln -s "$T/dev" .gg/gg-core
+    checkRejected "*** Symbolic links are not used: $T/group/.gg/gg-core"
+    rm .gg/gg-core
+    mv "$T/dev" .gg/gg-core
+    mv .gg/manifest/.git "$T/manifest-git"
+    checkRejected "manifest is not a git clone with its own .git folder. Move it"
+    mv "$T/manifest-git" .gg/manifest/.git
+    mv .gg/manifest "$T/dev"
+    checkRejected "git clone -- URL-OF-YOUR-MANIFEST $T/group/.gg/manifest"
+    mv "$T/dev" .gg/manifest
+    mv .gg "$T/real"
+    ln -s "$T/real" .gg
+    checkRejected "*** Symbolic links are not used: $T/group/.gg"
+    rm .gg
+    echo x > .gg
+    checkRejected "It is not a folder."
+    rm .gg
+    # A group around it is used, as before.
+    mv "$T/real" .gg
+    mkdir sub/.gg
+    cd sub || fail "cd"
+    run gg status
+    assertEquals 0 "$result" "$output"
+}
+
+# Only a folder that "gg init" left behind may be deleted.
+test_initNamesOnlyOwnPartialFolder() {
+    makeCoreRepo
+    setManifest ""
+    mkdir -p group/.gg.partial
+    git init -q group/.gg.partial/gg-core
+    run gg init "$T/manifest.git" group
+    assertEquals 1 "$result" "$output"
+    assertContains "$output" "Remove ./group/.gg.partial to start again."
+
+    touch group/.gg.partial/.notes
+    run gg init "$T/manifest.git" group
+    assertEquals 1 "$result" "$output"
+    assertContains "$output" "group is not an empty folder."
+    assertNotContains "$output" "Remove"
+    rm group/.gg.partial/.notes
+    rm -rf group/.gg.partial/gg-core/.git
+    touch group/.gg.partial/gg-core/work
+    run gg init "$T/manifest.git" group
+    assertEquals 1 "$result" "$output"
+    assertNotContains "$output" "Remove"
 }
 
 # Git sets these variables for hooks and aliases. Every command would use that
@@ -278,6 +376,25 @@ test_ignoresGitVariablesAndCdpath() {
     export GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0=gg.test GIT_CONFIG_VALUE_0=kept
     run bash -c '. /dev/stdin; echo "$GIT_CONFIG_COUNT ${GIT_DIR-unset}"' <<< "GIT_DIR=x; $(sed -n '/^unset /,/[^\\]$/p' "$GG_LOADER")"
     assertEquals "1 unset" "$output"
+}
+
+# gg-core unsets these variables too, but "gg init" runs without it.
+test_initIgnoresGitVariables() {
+    local name
+
+    makeCoreRepo
+    setManifest ""
+    mkdir "$T/bin"
+    printf '#!/bin/sh\nenv | grep "=marked$" >> "%s/leaked"\nexec %s "$@"\n' "$T" "$(command -v git)" > "$T/bin/git"
+    chmod 755 "$T/bin/git"
+
+    for name in CDPATH GIT_DIR GIT_WORK_TREE GIT_INDEX_FILE GIT_OBJECT_DIRECTORY \
+        GIT_COMMON_DIR GIT_PREFIX GIT_NAMESPACE GIT_ALTERNATE_OBJECT_DIRECTORIES; do
+        run env PATH="$T/bin:$PATH" "$name=marked" "$GG_LOADER" init "$T/manifest.git" "group-$name"
+        assertEquals 0 "$result" "$name: $output"
+        assertExists "group-$name/.gg/manifest/.git"
+        assertEquals "" "$(cat leaked 2> /dev/null)" "$name"
+    done
 }
 
 test_initIgnoresCdpath() {
@@ -384,18 +501,43 @@ test_initRefusedKeepsExistingGroup() {
     mkdir -p partial/.gg/gg-core
     run gg init "$T/manifest.git" partial
     assertEquals 1 "$result" "$output"
-    assertContains "$output" "Remove ./partial/.gg to start again."
+    # It may have work that is nowhere else.
+    assertContains "$output" "*** This .gg folder can not be used: ./partial/.gg"
+    assertNotContains "$output" "Remove"
     assertExists partial/.gg/gg-core
 }
 
 test_initCleansUpAfterSignal() {
+    checkInitSignal TERM 143
+}
+
+test_initCleansUpAfterHangUp() {
+    checkInitSignal HUP 129
+}
+
+test_initCleansUpAfterControlC() {
+    checkInitSignal INT 130
+}
+
+# $1 - Signal.
+# $2 - Expected exit status.
+checkInitSignal() {
     local i pid
 
+    if [[ "$(trap 'true' "$1"; trap -p "$1")" != *true* ]]; then
+        echo "SKIP: $1 was ignored when this shell started, so it cannot be trapped"
+
+        return 0
+    fi
+
     makeCoreRepo
+    # With job control, INT is not ignored in the background.
+    set -m
     printf '#!/bin/sh\ntouch "%s/started"\nwhile [ ! -e "%s/go" ]; do sleep 0.1; done\nexit 1\n' "$T" "$T" > ssh
     chmod 755 ssh
     GIT_SSH_COMMAND=$T/ssh "$GG_LOADER" init ssh://host.invalid/x.git a/group > /dev/null 2>&1 &
     pid=$!
+    set +m
 
     for i in $(seq 1 100); do
         [[ ! -e started ]] || break
@@ -407,11 +549,14 @@ test_initCleansUpAfterSignal() {
     # After "kill -9" this folder stays.
     run gg init "$T/manifest.git" a/group
     assertContains "$output" "Remove ./a/group/.gg.partial to start again."
-    kill -TERM "$pid"
+    # Control-C goes to every process.
+    [[ "$1" != INT ]] || pid=-$pid
+    kill "-$1" -- "$pid"
+    pid=${pid#-}
     touch go
     result=0
     wait "$pid" || result=$?
-    assertEquals 143 "$result"
+    assertEquals "$2" "$result"
     assertMissing a/group
 }
 
@@ -445,8 +590,8 @@ test_initMakesParentFolders() {
 # Terminal escape sequences could change what the user sees.
 test_statusReplacesControlCharacters() {
     makeCoreRepo
-    run gg init "$(printf '/none\033]0;title\007')" group
-    assertContains "$output" "*** Cloning manifest: /none?]0;title?"
+    run gg init "$(printf '/none\033]0;title\007\302\233\303\202')" group
+    assertContains "$output" "*** Cloning manifest: /none?]0;title??"$'\303\202\n'
 }
 
 test_brokenCoreExplainsRepair() {
@@ -464,6 +609,55 @@ test_brokenCoreExplainsRepair() {
     assertEquals 1 "$result" "$output"
     assertContains "$output" "gg-core is missing files"
     assertNotContains "$output" "command not found"
+    run gg help
+    assertEquals 0 "$result" "$output"
+    assertContains "$output" "init URL [DIR]"
+}
+
+# gg-core has no commands, but its functions work.
+test_helpWithoutCommands() {
+    setManifest ""
+    initGroup
+    rm -rf .gg/gg-core/commands
+    run gg help
+    assertEquals 0 "$result" "$output"
+    assertContains "$output" "init URL [DIR]"
+}
+
+# "git pull" does not work in the middle of a merge or rebase.
+test_brokenCoreDuringMerge() {
+    local command
+
+    setManifest ""
+    initGroup
+    commitIn "$T/core" commands/status "#!/bin/sh theirs"
+    commitIn .gg/gg-core commands/status "#!/bin/sh mine"
+
+    for command in merge rebase; do
+        (cd .gg/gg-core && git fetch -q && git "$command" origin/master > /dev/null 2>&1) && fail "no conflict"
+        echo '#!/bin/sh if then ( <<<<<<<' > .gg/gg-core/lib/a
+        echo 'if then' >> .gg/gg-core/lib/a
+        run gg status
+        assertEquals 1 "$result" "$output"
+        assertContains "$output" "A $command is in progress there."
+        assertNotContains "$output" "pull"
+        rm .gg/gg-core/lib/a
+        # The command works as it is shown.
+        eval "$(printf '%s\n' "$output" | grep 'git -C')"
+        assertEquals "#!/bin/sh mine" "$(cat .gg/gg-core/commands/status)"
+        assertEquals "" "$(cd .gg/gg-core && git status --porcelain)"
+    done
+}
+
+test_initHelp() {
+    makeCoreRepo
+
+    for option in --help -h; do
+        run gg init "$option"
+        assertEquals 0 "$result" "$output"
+        assertContains "$output" "init URL [DIR]"
+        assertMissing "./$option"
+    done
 }
 
 # Only files that start with "#!" are code.

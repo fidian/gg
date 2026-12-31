@@ -36,8 +36,14 @@ rootDir=$PWD  # Updated to auto detect parent later
 coreRepo=${GG_CORE_REPO:-https://github.com/fidian/gg-core.git}
 initMadeMeta=  # Folders that this "gg init" created, see cleanUpInit
 initMadeRoot=
+rejectedMetaDir=  # The closest .gg that can not be used, see findMetaDir
 
 errorNoMetaDir() {
+    if [[ -n "$rejectedMetaDir" ]]; then
+        explainMetaDir "$rejectedMetaDir" >&2
+        return 1
+    fi
+
     cat >&2 <<EOF
 Must initialize a folder first.
 
@@ -51,25 +57,29 @@ EOF
 # Looks for the group folder, starting in the current folder and going up.
 # Sets metaDir and rootDir.
 #
-# Returns 1 when there is none.
+# Returns 1 when there is none. Then rejectedMetaDir is the closest .gg that
+# can not be used, if there is one.
 findMetaDir() {
-    while [[ -n "$rootDir" ]]; do
-        if isMetaDir "$rootDir/$metaDir"; then
-            metaDir="$rootDir/$metaDir"
+    local dir
+
+    rootDir=${rootDir%/}
+
+    # At the end rootDir is empty, for a group in / (highly inadvisable, but
+    # possible).
+    while true; do
+        dir=$rootDir/$metaDir
+
+        if isMetaDir "$dir"; then
+            metaDir=$dir
+            rootDir=${rootDir:-/}
             return 0
+        elif [[ -z "$rejectedMetaDir" ]] && [[ -e "$dir" || -L "$dir" ]]; then
+            rejectedMetaDir=$dir
         fi
 
+        [[ -n "$rootDir" ]] || return 1
         rootDir=${rootDir%/*}
     done
-
-    # Allow the root to be in / (highly inadvisable, but possible)
-    if isMetaDir "/$metaDir"; then
-        metaDir="/$metaDir"
-        rootDir=/
-        return 0
-    fi
-
-    return 1
 }
 
 # Checks that a .gg folder was made by "gg init" and is not part of a project.
@@ -83,6 +93,48 @@ isMetaDir() {
     [[ ! -L "$1" && ! -L "$1/gg-core" ]] &&
         [[ -d "$1/gg-core/.git" && ! -L "$1/gg-core/.git" ]] &&
         [[ -d "$1/manifest/.git" && ! -L "$1/manifest/.git" ]]
+}
+
+# Explains why isMetaDir refuses a .gg folder and how to repair it. This never
+# advises to delete anything: the folder can have settings and commits that are
+# nowhere else.
+#
+# $1 - Path of the .gg folder.
+explainMetaDir() {
+    local dir part url
+
+    status "This $metaDir folder can not be used: $1"
+
+    for dir in "$1" "$1/gg-core"; do
+        if [[ -L "$dir" ]]; then
+            status "Symbolic links are not used: $dir"
+            echo "Put the real folder in place of the link."
+            return
+        fi
+    done
+
+    if [[ ! -d "$1" ]]; then
+        echo "It is not a folder. Move it to another place."
+        return
+    fi
+
+    for part in gg-core manifest; do
+        dir=$1/$part
+        url=$coreRepo
+        [[ "$part" == gg-core ]] || url=URL-OF-YOUR-MANIFEST
+
+        if [[ -d "$dir/.git" && ! -L "$dir/.git" ]]; then
+            continue
+        elif [[ -e "$dir" || -L "$dir" ]]; then
+            echo "$part is not a git clone with its own .git folder. Move it to another place, then clone it:"
+        else
+            echo "$part is missing. To clone it:"
+        fi
+
+        printf '\n    git clone -- %q %q\n\n' "$url" "$dir"
+    done
+
+    echo "If the folder came with a project instead of from \"$programName init\", leave it alone."
 }
 
 # Another user's .gg, such as one in a shared folder like /tmp, could run any
@@ -116,14 +168,14 @@ loadCore() {
             # it first there.
             # shellcheck disable=SC1090
             if [[ "${BASH_VERSINFO[0]}" -lt 4 ]] && ! "$BASH" -n "$file" || ! . "$file"; then
-                errorCoreBroken
+                errorCoreBroken >&2
                 return 1
             fi
         fi
     done
 
     if ! declare -F manifestLoad commandRun commandHelp > /dev/null; then
-        errorCoreBroken
+        errorCoreBroken >&2
         return 1
     fi
 
@@ -131,19 +183,39 @@ loadCore() {
 }
 
 errorCoreBroken() {
-    cat >&2 <<EOF
-gg-core is missing files or has an error. To repair it, get its latest version:
+    local command
 
-    git -C $(printf '%q' "$metaDir/gg-core") pull
-EOF
+    command=pull
+
+    # "git pull" does not work in the middle of these.
+    if [[ -e "$metaDir/gg-core/.git/MERGE_HEAD" ]]; then
+        command="merge --abort"
+    elif [[ -e "$metaDir/gg-core/.git/rebase-merge" || -e "$metaDir/gg-core/.git/rebase-apply" ]]; then
+        command="rebase --abort"
+    fi
+
+    echo "gg-core is missing files or has an error."
+
+    if [[ "$command" == pull ]]; then
+        echo "To repair it, get its latest version:"
+    else
+        echo "A ${command% *} is in progress there. Finish it, or go back to how it was before:"
+    fi
+
+    printf '\n    git -C %q %s\n' "$metaDir/gg-core" "$command"
 }
 
 cmdHelp() {
+    local commands
+
     grep "^#/" "$0" | cut -b 4-
     echo "Commands:"
     echo ""
 
-    if ! commandHelp 2>/dev/null; then
+    # Without gg-core, or when it is broken, there is nothing to show.
+    if commands=$(commandHelp 2> /dev/null) && [[ -n "$commands" ]]; then
+        printf '%s\n' "$commands"
+    else
         cat << EOF
    help            Show this help message, also with --help and -h.  A much
                    better help message appears after you init a repository.
@@ -192,12 +264,15 @@ cmdInit() {
             exit 1
         fi
 
-        for file in "$target/$metaDir" "$target/$metaDir.partial"; do
-            if [[ -e "$file" ]]; then
-                echo "An earlier init did not finish. Remove $file to start again." >&2
-                exit 1
-            fi
-        done
+        if [[ -e "$target/$metaDir" || -L "$target/$metaDir" ]]; then
+            explainMetaDir "$target/$metaDir" >&2
+            exit 1
+        fi
+
+        if isPartialMetaDir "$target/$metaDir.partial"; then
+            echo "An earlier init did not finish. Remove $target/$metaDir.partial to start again." >&2
+            exit 1
+        fi
 
         # Without these permissions the check below would find nothing.
         if [[ ! -r "$target" || ! -x "$target" ]]; then
@@ -250,6 +325,27 @@ cmdInit() {
     trap - EXIT HUP INT TERM
     status "Initialization complete."
     echo "Your next action will probably be: $programName sync"
+}
+
+# Determines if a .gg.partial folder is from a "gg init" that was killed: it
+# only has clones, see isMetaDir.
+#
+# $1 - Path of the folder.
+isPartialMetaDir() {
+    local file
+
+    [[ -d "$1" && ! -L "$1" ]] || return 1
+
+    for file in "$1"/* "$1"/.[^.]* "$1"/..?*; do
+        case "${file##*/}" in
+            gg-core | manifest)
+                [[ -d "$file/.git" && ! -L "$file" && ! -L "$file/.git" ]] || return 1
+                ;;
+            *)
+                [[ ! -e "$file" && ! -L "$file" ]] || return 1
+                ;;
+        esac
+    done
 }
 
 # Ends the script for these signals, after the running command has ended. They
@@ -335,12 +431,14 @@ stripSlashes() {
 }
 
 # Shows a message. URLs and names may come from others, so control characters,
-# which could change what the terminal shows, are replaced.
+# which could change what the terminal shows, are replaced. These are the ASCII
+# ones and U+0080 to U+009F in UTF-8.
 status() {
-    local IFS=" " message
+    local IFS=" " LC_ALL=C message
 
     message="*** $*"
-    printf '%s\n' "${message//[[:cntrl:]]/?}"
+    message=${message//[[:cntrl:]]/?}
+    printf '%s\n' "${message//$'\302'[$'\200'-$'\237']/?}"
 }
 
 if [[ "${1-}" == "--version" ]]; then
@@ -360,6 +458,12 @@ fi
 
 if [[ "$1" == "init" ]]; then
     shift
+
+    if [[ "${1-}" == "--help" || "${1-}" == "-h" ]]; then
+        cmdHelp
+        exit
+    fi
+
     cmdInit "$@"
     exit
 fi
