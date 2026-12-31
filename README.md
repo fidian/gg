@@ -63,12 +63,14 @@ The `help` and `init` commands can be used anywhere.  All others can be executed
 
 It is important to note that there are environment variables and config files that alter the behavior of these commands. Read more about [configuration].
 
+`gg COMMAND --help` shows the help for one command, except for `gg run`, whose arguments are the command to run.  `pull`, `status` and `sync` take no arguments and refuse them.
+
 Commands that work on every repository (`checkout`, `pull`, `run`, `status`, `sync`) run in parallel and exit with the number of repositories that failed (0 when all of them worked, at most 254), so they can be used in scripts.
 
 
 ### `gg checkout [BRANCH]`
 
-Checks out the given branch in all repositories listed in the [manifest]. When `BRANCH` is not specified, the default branch from the [manifest] is used. The manifest and [gg-core] repositories in `.gg/` are left on their current branches.  `BRANCH` is never read as a file name, so this does not discard changes in files.
+Checks out the given branch in all repositories listed in the [manifest]. When `BRANCH` is not specified, the default branch from the [manifest] is used. The manifest and [gg-core] repositories in `.gg/` are left on their current branches.  `BRANCH` is never read as a file name, so this does not discard changes in files.  A repository where a merge, rebase, cherry-pick, revert or `git am` is in progress is not changed, and counts as failed.
 
 Examples:
 
@@ -101,7 +103,7 @@ Create and initialize a group folder.  `REMOTE` is the URL to a git repository t
 * REMOTE - This is the git repository URL.  It's the same as what you'd use for "git clone".
 * DEST - Destination for the gg-initialized directory.  It must not exist or be empty; missing parent folders are created.  When omitted, the name is taken from `REMOTE` the same way `git clone` does it (`https://example.com/team/manifest.git` becomes `manifest`).
 
-When `gg init` fails or is interrupted, it removes the folders that it created, so you can try again.
+When `gg init` fails or is interrupted, it removes the folder and the `.gg/` that it created, so you can try again.  Parent folders stay: after `gg init REMOTE a/b/c` fails, there may still be an empty `a/b`.
 
 Set the `GG_CORE_REPO` environment variable to clone [gg-core] from somewhere else, such as your own fork or a local copy.
 
@@ -149,7 +151,7 @@ Examples:
 
 ### `gg status`
 
-Shows the status of your repositories.  If a repository is clean, this only shows a short message.  When the branch and its upstream branch are different, the message also has the number of commits to push and to pull.  This compares with the last fetch and does not use the network, so run `gg sync`, `gg pull` or `gg run git fetch` to know about newer commits.  If it is dirty it shows the entire `git status` message.  When the `remote` in the [manifest] is not the address that the checkout uses, it shows both and the command to change it; `gg` does not change it.  Folders that are not git repositories and errors from git count as failed; changes do not.
+Shows the status of your repositories.  If a repository is clean, this only shows a short message.  When the branch and its upstream branch are different, the message also has the number of commits to push (to where `git push` would push, such as your fork) and to pull.  This compares with the last fetch and does not use the network, so run `gg sync`, `gg pull` or `gg run git fetch` to know about newer commits.  If it is dirty it shows the entire `git status` message.  When the `remote` in the [manifest] is not the address of any remote of the checkout, it shows both and how to change it; `gg` does not change it.  Folders that are not git repositories and errors from git count as failed; changes do not.
 
 Examples:
 
@@ -197,7 +199,7 @@ Examples:
 Security
 --------
 
-`gg` runs the code in [gg-core], so only use a `GG_CORE_REPO` you trust.  It only uses a `.gg/` folder that was made by `gg init` and that belongs to you: a `.gg/` folder that a project has committed is ignored, and `gg` stops at one that belongs to another user.
+`gg` runs the code in [gg-core], so only use a `GG_CORE_REPO` you trust.  It only uses a `.gg/` folder that was made by `gg init` and that belongs to you: a `.gg/` folder that a project has committed is ignored, and `gg` stops at one that belongs to another user, also for a group folder that several users share.  Symbolic links in place of `.gg/` or `.gg/gg-core/` are not used, so put the real folders there.  A `.gg/` folder that you unpack from an archive has everything that `gg init` makes, so `gg` runs its code: like any program in the archive, only use it when you trust where it came from.
 
 A [manifest] is treated as data: section names and values are never run as code, and `gg` refuses manifest paths that leave the group folder (absolute paths, `..`), paths inside `.git` or `.gg` or through symbolic links, and remotes or branches that start with `-` (git would read them as options).  Git's `ext::` remote helper, which runs commands, is always turned off for the repositories in the [manifest] and their submodules.  Commands only run in a folder that is the top of its own git repository, never in a repository around it.  See the [manifest] documentation for details.
 
