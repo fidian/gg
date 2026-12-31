@@ -295,8 +295,13 @@ test_explainsRejectedMetaDir() {
             assertEquals 1 "$result" "$output"
             assertContains "$output" "*** This .gg folder can not be used: $T/group/.gg"
             assertContains "$output" "$1"
+            assertContains "$output" "leave it alone."
             assertNotContains "$output" "Must initialize"
+            # Only on stderr.
+            assertEquals "" "$(cd "$folder" && gg status 2> /dev/null)"
         done
+
+        assertEquals "" "$(gg init "$T/manifest.git" "$T/group" 2> /dev/null)"
 
         run gg init "$T/manifest.git" "$T/group"
         assertEquals 1 "$result" "$output"
@@ -306,6 +311,14 @@ test_explainsRejectedMetaDir() {
         run gg help
         assertEquals 0 "$result" "$output"
         assertContains "$output" "init URL [DIR]"
+    }
+
+    # Runs the commands as they are shown.
+    repair() {
+        output=$(gg status 2>&1) || true
+        eval "$(printf '%s\n' "$output" | grep '^    [mc]')"
+        run gg status
+        assertEquals 0 "$result" "$output"
     }
 
     mv .gg/gg-core "$T/dev"
@@ -319,10 +332,20 @@ test_explainsRejectedMetaDir() {
     rm -rf .gg/gg-core
     ln -s "$T/dev" .gg/gg-core
     checkRejected "*** Symbolic links are not used: $T/group/.gg/gg-core"
+    repair
+    assertEquals "$T/dev" "$(readlink .gg/gg-core.link)"
+    rm -rf .gg/gg-core .gg/gg-core.link
+    ln -s "$T/missing" .gg/gg-core
+    checkRejected "It leads nowhere."
     rm .gg/gg-core
     mv "$T/dev" .gg/gg-core
+    mv .gg/gg-core/.git "$T/core-git"
+    ln -s "$T/core-git" .gg/gg-core/.git
+    checkRejected "gg-core is not a git clone with its own .git folder."
+    rm .gg/gg-core/.git
+    mv "$T/core-git" .gg/gg-core/.git
     mv .gg/manifest/.git "$T/manifest-git"
-    checkRejected "manifest is not a git clone with its own .git folder. Move it"
+    checkRejected "Keep its manifest.ini, which may have changes that are nowhere else."
     mv "$T/manifest-git" .gg/manifest/.git
     mv .gg/manifest "$T/dev"
     checkRejected "git clone -- URL-OF-YOUR-MANIFEST $T/group/.gg/manifest"
@@ -330,6 +353,17 @@ test_explainsRejectedMetaDir() {
     mv .gg "$T/real"
     ln -s "$T/real" .gg
     checkRejected "*** Symbolic links are not used: $T/group/.gg"
+    repair
+    rm -rf .gg .gg.link
+    ln -s "$T/missing" .gg
+    checkRejected "It leads nowhere."
+    # The closest one is explained.
+    mkdir sub/.gg
+    run gg status
+    assertContains "$output" "can not be used: $T/group/.gg"
+    output=$(cd sub && gg status 2>&1) || true
+    assertContains "$output" "can not be used: $T/group/sub/.gg"
+    rmdir sub/.gg
     rm .gg
     echo x > .gg
     checkRejected "It is not a folder."
@@ -358,6 +392,20 @@ test_initNamesOnlyOwnPartialFolder() {
     assertContains "$output" "group is not an empty folder."
     assertNotContains "$output" "Remove"
     rm group/.gg.partial/.notes
+
+    # Links are not from "gg init": the folder, a clone and its .git.
+    for link in .gg.partial .gg.partial/gg-core .gg.partial/gg-core/.git; do
+        mv "group/$link" "$T/real"
+        ln -s "$T/real" "group/$link"
+        run gg init "$T/manifest.git" group
+        assertEquals 1 "$result" "$link: $output"
+        assertNotContains "$output" "Remove"
+        rm "group/$link"
+        mv "$T/real" "group/$link"
+    done
+
+    run gg init "$T/manifest.git" group
+    assertContains "$output" "Remove ./group/.gg.partial to start again."
     rm -rf group/.gg.partial/gg-core/.git
     touch group/.gg.partial/gg-core/work
     run gg init "$T/manifest.git" group
@@ -508,6 +556,8 @@ test_initRefusedKeepsExistingGroup() {
     assertEquals 1 "$result" "$output"
     # It may have work that is nowhere else.
     assertContains "$output" "*** This .gg folder can not be used: ./partial/.gg"
+    output=$(cd partial && gg init "$T/manifest.git" . 2>&1) || true
+    assertContains "$output" "*** This .gg folder can not be used: ./.gg"
     assertNotContains "$output" "Remove"
     assertExists partial/.gg/gg-core
 }
@@ -638,8 +688,10 @@ test_brokenCoreDuringMerge() {
     commitIn "$T/core" commands/status "#!/bin/sh theirs"
     commitIn .gg/gg-core commands/status "#!/bin/sh mine"
 
-    for command in merge rebase; do
-        (cd .gg/gg-core && git fetch -q && git "$command" origin/master > /dev/null 2>&1) && fail "no conflict"
+    for backend in "" merge apply; do
+        command=rebase
+        [[ -n "$backend" ]] || command=merge
+        (cd .gg/gg-core && git fetch -q && git -c "rebase.backend=$backend" "$command" origin/master > /dev/null 2>&1) && fail "no conflict"
         echo '#!/bin/sh if then ( <<<<<<<' > .gg/gg-core/lib/a
         echo 'if then' >> .gg/gg-core/lib/a
         run gg status

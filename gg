@@ -101,20 +101,31 @@ isMetaDir() {
 #
 # $1 - Path of the .gg folder.
 explainMetaDir() {
-    local dir part url
+    local dir notOurs part url
 
+    notOurs="If the folder came with a project instead of from \"$programName init\", leave it alone."
     status "This $metaDir folder can not be used: $1"
 
     for dir in "$1" "$1/gg-core"; do
         if [[ -L "$dir" ]]; then
             status "Symbolic links are not used: $dir"
-            echo "Put the real folder in place of the link."
+
+            if [[ -d "$dir" ]]; then
+                echo "To use a copy of the real folder in place of the link:"
+                printf '\n    mv %q %q\n' "$dir" "$dir.link"
+                printf '    cp -R %q %q\n\n' "$(cd "$dir" && pwd -P)" "$dir"
+            else
+                echo "It leads nowhere. Move it to another place, then try again."
+            fi
+
+            echo "$notOurs"
             return
         fi
     done
 
     if [[ ! -d "$1" ]]; then
         echo "It is not a folder. Move it to another place."
+        echo "$notOurs"
         return
     fi
 
@@ -126,7 +137,13 @@ explainMetaDir() {
         if [[ -d "$dir/.git" && ! -L "$dir/.git" ]]; then
             continue
         elif [[ -e "$dir" || -L "$dir" ]]; then
-            echo "$part is not a git clone with its own .git folder. Move it to another place, then clone it:"
+            echo "$part is not a git clone with its own .git folder."
+
+            if [[ -f "$dir/manifest.ini" ]]; then
+                echo "Keep its manifest.ini, which may have changes that are nowhere else."
+            fi
+
+            echo "Move it to another place, then clone it:"
         else
             echo "$part is missing. To clone it:"
         fi
@@ -134,7 +151,7 @@ explainMetaDir() {
         printf '\n    git clone -- %q %q\n\n' "$url" "$dir"
     done
 
-    echo "If the folder came with a project instead of from \"$programName init\", leave it alone."
+    echo "$notOurs"
 }
 
 # Another user's .gg, such as one in a shared folder like /tmp, could run any
@@ -249,7 +266,7 @@ cmdInit() {
     # from being read as options.
     target=$dest
 
-    if [[ "$target" != /* ]]; then
+    if [[ "$target" != /* && "$target" != . ]]; then
         target=./$target
     fi
 
