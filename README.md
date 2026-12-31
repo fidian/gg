@@ -187,7 +187,7 @@ Synchronize the [manifest], [gg-core], and every repository listed in the [manif
 3. Your commits are pushed to the remote.
 4. Submodules are updated to the commits that the repository asks for (`git submodule update --init --recursive`).
 
-When a merge has conflicts, resolve them by hand, commit, and sync again.  A repository counts as failed when any step fails.  It is also left alone, and counts as failed, while a merge, rebase, cherry-pick, revert or `git am` is in progress or when no branch is checked out.  Submodules are not moved when one of them has commits that are on no branch, because these would be hard to find again.
+When a merge has conflicts, resolve them by hand, commit, and sync again.  When you push to a fork, a rebase changes commits that the fork already has, so it refuses the push; if nobody else works on that branch of your fork, use `git push --force-with-lease` there.  A repository counts as failed when any step fails.  It is also left alone, and counts as failed, while a merge, rebase, cherry-pick, revert or `git am` is in progress or when no branch is checked out.  Submodules are not moved when one of them has commits that are on no branch, because these would be hard to find again.
 
 The [manifest] and [gg-core] are synchronized first, also when a tag filter is set, and loaded again, so new repositories in the [manifest] are cloned by the same `gg sync`.
 
