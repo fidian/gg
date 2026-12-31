@@ -15,7 +15,9 @@
 #     GG_CORE_DIR  Path to a gg-core checkout. Default: this repository when
 #                  it is gg-core, or ../gg-core next to the gg repository.
 #
-# Exits 0 when all tests pass.
+# Exits 0 when all tests pass. A test also fails when it calls a command that
+# does not exist, such as a misspelled assertion. A test file without tests, or
+# one that does not exist, is a failure too.
 
 set -u
 
@@ -58,6 +60,16 @@ if [[ "$#" -eq 0 ]]; then
     set -- "$TEST_DIR"/*.test
 fi
 
+# Remembers that a test called an unknown command, which otherwise only fails
+# the test when it is the last command.
+#
+# $1 - Exit status of the command that failed.
+testCheckCommand() {
+    if [[ "$1" -eq 127 ]]; then
+        : > "$testTemp.unknown-command"
+    fi
+}
+
 passed=0
 failed=0
 failedNames=()
@@ -68,6 +80,12 @@ for testFile in "$@"; do
     # List the test functions defined by this file, in file order.
     testNames=$(grep -o '^test_[A-Za-z0-9_]*' "$testFile")
 
+    if [[ -z "$testNames" ]]; then
+        failed=$((failed + 1))
+        failedNames[${#failedNames[@]}]="${testFile##*/} (no tests found)"
+        echo "not ok - ${testFile##*/} has no tests"
+    fi
+
     for testName in $testNames; do
         testTemp=$(mktemp -d "${TMPDIR:-/tmp}/gg-test.XXXXXX")
         output=$(
@@ -77,9 +95,17 @@ for testFile in "$@"; do
             testSetup "$testTemp"
             # shellcheck disable=SC1090
             . "$testFile"
+            set -E
+            trap 'testCheckCommand "$?"' ERR
             "$testName"
         )
         result=$?
+
+        if [[ -e "$testTemp.unknown-command" ]]; then
+            result=127
+            rm -f "$testTemp.unknown-command"
+        fi
+
         rm -rf "${testTemp:?}"
 
         if [[ "$result" -eq 0 ]]; then

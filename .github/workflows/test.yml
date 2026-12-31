@@ -66,6 +66,12 @@ jobs:
           repository: fidian/gg-core
           path: gg-core
           persist-credentials: false
+      # Only checked here: when both repositories change, push gg-core first.
+      - name: Check the test runner is the same as in gg-core
+        if: matrix.bash == 'host'
+        run: |
+          cmp gg/test/run gg-core/test/run
+          cmp gg/test/helpers.bash gg-core/test/helpers.bash
       - name: Test with the runner's Bash
         if: matrix.bash == 'host'
         run: gg/test/run

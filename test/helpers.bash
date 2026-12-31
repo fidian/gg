@@ -16,6 +16,9 @@ testSetup() {
     export HOME
     mkdir -p "$HOME"
     unset GG_FILTER_TAGS GG_PARALLEL_JOBS GG_CORE_REPO
+    # These would lead the tests to other folders, such as when git runs the
+    # tests from a hook.
+    unset CDPATH GIT_DIR GIT_WORK_TREE GIT_INDEX_FILE GIT_PREFIX
     GIT_CONFIG_NOSYSTEM=1
     export GIT_CONFIG_NOSYSTEM
     git config --global user.name "gg test"
@@ -67,6 +70,42 @@ makeRemote() {
                     git checkout -q master
             fi
     ) || fail "could not make remote $1"
+}
+
+# Adds a commit to a clone, without pushing it.
+#
+# $1 - Path of the clone.
+# $2 - File to change.
+# $3 - Content.
+commitIn() {
+    (
+        cd "$1" &&
+            echo "$3" > "$2" &&
+            git add "$2" &&
+            git commit -q -m "change $2 locally"
+    ) || fail "could not commit in $1"
+}
+
+# Makes a group with cloned projects, each with a remote from makeRemote, and
+# changes to it.
+#
+# $@ - Names of the projects.
+syncedGroup() {
+    local manifest name
+
+    manifest=
+
+    for name in "$@"; do
+        makeRemote "$name"
+        manifest=$manifest$(manifestEntry "$name")$'\n'
+    done
+
+    setManifest "$manifest"
+    initGroup
+    gg sync > "$T/sync.log" 2>&1 || {
+        cat "$T/sync.log"
+        fail "gg sync failed"
+    }
 }
 
 # Adds a commit to a remote made by makeRemote.
@@ -179,9 +218,9 @@ assertNotContains() {
     fi
 }
 
-# $1 - Path that must not exist.
+# $1 - Path that must not exist, not even as a broken symbolic link.
 assertMissing() {
-    if [[ -e "$1" ]]; then
+    if [[ -e "$1" || -L "$1" ]]; then
         fail "should not exist: $1"
     fi
 }
