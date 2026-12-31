@@ -42,6 +42,7 @@ test_initClonesCoreAndManifest() {
     assertContains "$output" "Your next action will probably be: gg sync"
     assertExists group/.gg/gg-core/lib/command-run
     assertExists group/.gg/manifest/manifest.ini
+    assertMissing group/.gg.partial
 }
 
 test_initInfersFolderFromUrl() {
@@ -150,6 +151,10 @@ test_initUsesEmptyFolder() {
 test_initUrlIsNotAnOption() {
     makeCoreRepo
     run gg init "--upload-pack=touch $T/pwned;false" group
+    assertEquals 128 "$result" "$output"
+    assertContains "$output" "'--upload-pack=touch $T/pwned;false' does not exist"
+    assertMissing "$T/pwned"
+    GG_CORE_REPO="--upload-pack=touch $T/pwned;false" run gg init "$T/core" group
     assertEquals 128 "$result" "$output"
     assertContains "$output" "'--upload-pack=touch $T/pwned;false' does not exist"
     assertMissing "$T/pwned"
