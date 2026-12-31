@@ -149,7 +149,7 @@ Examples:
 
 ### `gg status`
 
-Shows the status of your repositories.  If a repository is clean, this only shows a short message.  If it is dirty it shows the entire `git status` message.  Folders that are not git repositories and errors from git count as failed; changes do not.
+Shows the status of your repositories.  If a repository is clean, this only shows a short message.  When the branch and its upstream branch are different, the message also has the number of commits to push and to pull.  This compares with the last fetch and does not use the network, so run `gg sync`, `gg pull` or `gg run git fetch` to know about newer commits.  If it is dirty it shows the entire `git status` message.  When the `remote` in the [manifest] is not the address that the checkout uses, it shows both and the command to change it; `gg` does not change it.  Folders that are not git repositories and errors from git count as failed; changes do not.
 
 Examples:
 
@@ -171,7 +171,7 @@ Result:
         modified:   app-engine.cpp
 
     no changes added to commit (use "git add" and/or "git commit -a")
-    *** protected: clean
+    *** protected: clean, 2 commits to push, 1 to pull
     *** tsunami/project: clean
     *** tsunami/configs: clean
 
