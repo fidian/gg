@@ -40,7 +40,7 @@ Or download it with curl:
     wget https://raw.githubusercontent.com/fidian/gg/master/gg
 
     # To get a specific release instead of the latest code, use the tag
-    # in place of "master", such as .../fidian/gg/1.0.2/gg
+    # in place of "master", such as .../fidian/gg/1.1.0/gg
 
     # Step 2:  Make the file executable.
     chmod 755 gg
@@ -68,14 +68,15 @@ Commands that work on every repository (`checkout`, `pull`, `run`, `status`, `sy
 
 ### `gg checkout [BRANCH]`
 
-Checks out the given branch in all repositories listed in the [manifest]. When `BRANCH` is not specified, the default branch from the [manifest] is used. The manifest and [gg-core] repositories in `.gg/` are left on their current branches.
+Checks out the given branch in all repositories listed in the [manifest]. When `BRANCH` is not specified, the default branch from the [manifest] is used. The manifest and [gg-core] repositories in `.gg/` are left on their current branches.  `BRANCH` is never read as a file name, so this does not discard changes in files.
 
 Examples:
 
     # Check out the default branch in each repository
     gg checkout
 
-    # Check out the develop-testing branch in repositories that have that branch
+    # Check out the develop-testing branch in each repository. Repositories
+    # without that branch stay as they are, and count as failed.
     gg checkout develop-testing
 
 
@@ -93,7 +94,9 @@ Examples:
 Create and initialize a group folder.  `REMOTE` is the URL to a git repository that has a [manifest].  Downloads the [manifest] and [gg-core] into a `.gg/` folder inside `DEST`.
 
 * REMOTE - This is the git repository URL.  It's the same as what you'd use for "git clone".
-* DEST - Destination for the gg-initialized directory.  It must not exist or be empty.  When omitted, the name is taken from `REMOTE` the same way `git clone` does it (`https://example.com/team/manifest.git` becomes `manifest`).
+* DEST - Destination for the gg-initialized directory.  It must not exist or be empty; missing parent folders are created.  When omitted, the name is taken from `REMOTE` the same way `git clone` does it (`https://example.com/team/manifest.git` becomes `manifest`).
+
+When `gg init` fails or is interrupted, it removes the folders that it created, so you can try again.
 
 Set the `GG_CORE_REPO` environment variable to clone [gg-core] from somewhere else, such as your own fork or a local copy.
 
@@ -125,7 +128,7 @@ Examples:
 
 ### `gg run COMMAND [ARGS]`
 
-Runs a command in all of the repositories, including `.gg/gg-core` and `.gg/manifest`. The command is executed at the root of each of the repositories. Arguments are passed as they are; use `sh -c '...'` when you need pipes or other shell features.
+Runs a command in all of the repositories, including `.gg/gg-core` and `.gg/manifest`. The command is executed at the root of each of the repositories. Repositories that are not checked out count as failed. Arguments are passed as they are; use `sh -c '...'` when you need pipes or other shell features.
 
 Examples:
 
@@ -141,7 +144,7 @@ Examples:
 
 ### `gg status`
 
-Shows the status of your repositories.  If a repository is clean, this only shows a short message.  If it is dirty it shows the entire `git status` message.
+Shows the status of your repositories.  If a repository is clean, this only shows a short message.  If it is dirty it shows the entire `git status` message.  Folders that are not git repositories and errors from git count as failed; changes do not.
 
 Examples:
 
@@ -170,9 +173,16 @@ Result:
 
 ### `gg sync`
 
-Synchronize the [manifest], [gg-core], and every repository listed in the [manifest].  Repositories that are not checked out yet are cloned.  First it executes a `git fetch` to pull in the remote's history.  After that, it attempts a rebase.  When successful, your changes are pushed to the remote. If the rebase fails, it falls back to a standard pull and push, possibly creating merge conflicts. There's detection for the merge conflicts, but they must be resolved by hand.
+Synchronize the [manifest], [gg-core], and every repository listed in the [manifest].  Repositories that are not checked out yet are cloned.  This is what happens in each repository:
 
-The [manifest] and [gg-core] are synchronized first and loaded again, so new repositories in the [manifest] are cloned by the same `gg sync`.
+1. `git fetch` gets the remote's history.
+2. Without local commits, the branch is fast-forwarded.  Local commits are rebased onto the remote's new commits.  If the rebase fails, or when there are local merge commits (a rebase would flatten them), the remote's commits are merged instead.
+3. Your commits are pushed to the remote.
+4. Submodules are updated to the commits that the repository asks for (`git submodule update --init --recursive`).
+
+When a merge has conflicts, resolve them by hand, commit, and sync again.  A repository counts as failed when any step fails.  It is also left alone, and counts as failed, while a merge, rebase, cherry-pick, revert or `git am` is in progress or when no branch is checked out.  Submodules are not moved when one of them has commits that are on no branch, because these would be hard to find again.
+
+The [manifest] and [gg-core] are synchronized first, also when a tag filter is set, and loaded again, so new repositories in the [manifest] are cloned by the same `gg sync`.
 
 Examples:
 
@@ -182,7 +192,9 @@ Examples:
 Security
 --------
 
-`gg` runs the code in [gg-core], so only use a `GG_CORE_REPO` you trust.  A [manifest] is treated as data: section names and values are never run as code, and `gg` refuses manifest paths that leave the group folder (absolute paths, `..`), paths inside `.git` or `.gg` or through symbolic links, and remotes or branches that start with `-` (git would read them as options).  Git's `ext::` remote helper, which runs commands, is always turned off for clones from the [manifest].  See the [manifest] documentation for details.
+`gg` runs the code in [gg-core], so only use a `GG_CORE_REPO` you trust.  It only uses a `.gg/` folder that was made by `gg init` and that belongs to you: a `.gg/` folder that a project has committed is ignored, and `gg` stops at one that belongs to another user.
+
+A [manifest] is treated as data: section names and values are never run as code, and `gg` refuses manifest paths that leave the group folder (absolute paths, `..`), paths inside `.git` or `.gg` or through symbolic links, and remotes or branches that start with `-` (git would read them as options).  Git's `ext::` remote helper, which runs commands, is always turned off for the repositories in the [manifest] and their submodules.  Commands only run in a folder that is the top of its own git repository, never in a repository around it.  See the [manifest] documentation for details.
 
 
 Development
