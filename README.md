@@ -40,7 +40,7 @@ Or download it with curl:
     wget https://raw.githubusercontent.com/fidian/gg/master/gg
 
     # To get a specific release instead of the latest code, use the tag
-    # in place of "master", such as .../fidian/gg/1.0.1/gg
+    # in place of "master", such as .../fidian/gg/1.0.2/gg
 
     # Step 2:  Make the file executable.
     chmod 755 gg

@@ -50,8 +50,9 @@ findMetaDir() {
     done
 
     # Allow the root to be in / (highly inadvisable, but possible)
-    if [[ -d "$rootDir/$metaDir" ]]; then
-        metaDir="$rootDir/$metaDir"
+    if [[ -d "/$metaDir" ]]; then
+        metaDir="/$metaDir"
+        rootDir=/
         return 0
     fi
 
@@ -86,7 +87,7 @@ EOF
 }
 
 cmdInit() {
-    local dest files
+    local dest file
 
     if [[ -z "${1-}" ]]; then
         echo "Must specify a URL" >&2
@@ -111,13 +112,14 @@ cmdInit() {
         fi
 
         # Match against "*", ".*" and "..*" where it does not match against
-        # the directories "." nor "..".
-        files=("$dest"/* "$dest"/.[^.]* "$dest"/..?*)
-
-        if [[ -e "${files[0]}" ]] || [[ -e "${files[1]}" ]] || [[ -e "${files[2]}" ]]; then
-            echo "$dest is not an empty folder." >&2
-            exit 1
-        fi
+        # the directories "." nor "..". A pattern without matches stays as it
+        # is, so check that the file exists. "-L" finds broken symbolic links.
+        for file in "$dest"/* "$dest"/.[^.]* "$dest"/..?*; do
+            if [[ -e "$file" || -L "$file" ]]; then
+                echo "$dest is not an empty folder." >&2
+                exit 1
+            fi
+        done
     else
         mkdir -- "$dest"
     fi
@@ -148,12 +150,11 @@ destFromUrl() {
 
     dest=${1%%#*}
 
-    # Remove trailing slashes and a trailing "/.git".
-    while [[ "$dest" == */ ]]; do
-        dest=${dest%/}
-    done
-
+    # Remove trailing slashes and a trailing "/.git", which can have more
+    # slashes in front of it.
+    dest=$(stripSlashes "$dest")
     dest=${dest%/.git}
+    dest=$(stripSlashes "$dest")
     dest=${dest##*/}
     dest=${dest##*:}
     dest=${dest%.git}
@@ -163,6 +164,19 @@ destFromUrl() {
     fi
 
     echo "$dest"
+}
+
+# Writes $1 without its trailing slashes.
+stripSlashes() {
+    local path
+
+    path=$1
+
+    while [[ "$path" == */ ]]; do
+        path=${path%/}
+    done
+
+    echo "$path"
 }
 
 status() {

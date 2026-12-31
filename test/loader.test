@@ -5,9 +5,15 @@
 # shellcheck disable=SC2016,SC2034,SC2154,SC2317,SC2329
 # Tests for the gg loader: help, init and finding the group folder.
 
-# Loads destFromUrl from the loader without running the loader.
-loadDestFromUrl() {
-    eval "$(sed -n '/^destFromUrl() {/,/^}/p' "$GG_LOADER")"
+# Loads one function from the loader without running the loader.
+#
+# $1 - Function name.
+loadFunction() {
+    local pattern
+
+    # Bash 3.2 misreads these braces inside "$(...)".
+    pattern="/^$1() {/,/^}/p"
+    eval "$(sed -n "$pattern" "$GG_LOADER")"
 }
 
 test_helpOutsideGroup() {
@@ -49,7 +55,8 @@ test_initInfersFolderFromUrl() {
 }
 
 test_destFromUrl() {
-    loadDestFromUrl
+    loadFunction destFromUrl
+    loadFunction stripSlashes
     assertEquals "repo" "$(destFromUrl https://example.com/group/repo.git)"
     assertEquals "repo" "$(destFromUrl https://example.com/group/repo)"
     assertEquals "repo" "$(destFromUrl https://example.com/group/repo/)"
@@ -57,7 +64,10 @@ test_destFromUrl() {
     assertEquals "repo" "$(destFromUrl git@example.com:group/repo.git)"
     assertEquals "repo" "$(destFromUrl example.com:repo.git)"
     assertEquals "repo" "$(destFromUrl /srv/repo/.git)"
+    assertEquals "group" "$(destFromUrl https://example.com/group//.git)"
+    assertEquals "group" "$(destFromUrl /srv/group//.git//)"
     assertEquals "" "$(destFromUrl https://example.com/..)"
+    assertEquals "" "$(destFromUrl /.git)"
     assertEquals "" "$(destFromUrl /)"
 }
 
@@ -77,6 +87,29 @@ test_initRefusesNonEmptyFolder() {
     assertEquals 1 "$result" "$output"
     assertContains "$output" "full is not an empty folder."
     assertMissing full/.gg
+}
+
+# A broken symbolic link does not "exist" for [[ -e ]], but the folder still
+# is not empty.
+test_initRefusesFolderWithBrokenLinks() {
+    makeCoreRepo
+    setManifest ""
+    mkdir visible hidden dots mixed
+    ln -s "$T/missing" visible/link
+    ln -s "$T/missing" hidden/.link
+    ln -s "$T/missing" dots/..link
+    # The links sort before the file.
+    ln -s "$T/missing" mixed/a
+    ln -s "$T/missing" mixed/b
+    ln -s "$T/missing" mixed/c
+    touch mixed/file
+
+    for folder in visible hidden dots mixed; do
+        run gg init "$T/manifest.git" "$folder"
+        assertEquals 1 "$result" "$output"
+        assertContains "$output" "$folder is not an empty folder."
+        assertMissing "$folder/.gg"
+    done
 }
 
 test_initRefusesInitializedFolder() {
@@ -121,6 +154,17 @@ test_findsGroupFromSubfolder() {
     run gg help
     assertEquals 0 "$result" "$output"
     assertContains "$output" "sync "
+}
+
+# A group in "/" left rootDir empty, and 'cd ""' does not go to "/". This uses
+# a folder that is always in "/" in place of ".gg", so it writes nothing there.
+test_findsGroupInRootFolder() {
+    loadFunction findMetaDir
+    metaDir=dev
+    rootDir=/missing-folder/deeper
+    findMetaDir || fail "/dev was not found"
+    assertEquals "/" "$rootDir"
+    assertEquals "/dev" "$metaDir"
 }
 
 test_runsCoreCommands() {
